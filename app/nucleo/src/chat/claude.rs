@@ -3,11 +3,15 @@
 //! y su cuadro de escribir.
 
 use super::subject;
-use super::page::{BUTTON, DOCUMENT, LIST, LIST_ITEM, Node, Page, STOP, Spot, TEXT, TOOLBAR, Task, View, flow, is_composer, spot};
+use super::page::{BUTTON, DOCUMENT, LIST, LIST_ITEM, Node, Page, STATUS, STOP, Spot, TEXT, TOOLBAR, Task, View, flow, is_composer, spot};
 
 /// Cómo dice que una tarea está hecha o en marcha. Claude habla tu idioma.
 const DONE: &[&str] = &["done", "complete", "hech", "completad", "terminad", "list"];
 const DOING: &[&str] = &["progress", "curso", "marcha", "working"];
+/// Cómo acaba el botón de lo que hace ahora una sesión de Code: «Compilar running»
+const RUNNING: &[&str] = &["running", "en ejecución", "ejecutándose"];
+/// Debajo del cuadro, una sesión de Code dice dónde corre: «Environment: Local»
+const PLACE: &[&str] = &["environment", "entorno"];
 
 pub fn view(window: &Node) -> View {
     let Some(web) = window.find(&|n| n.kind == DOCUMENT && !n.children.is_empty()) else { return View::Dark };
@@ -22,7 +26,7 @@ pub fn view(window: &Node) -> View {
     let chat = web.value.contains("claude.ai/chat/");
     View::Talks(panes.into_iter().map(|(title, pane)| {
         if chat {
-            Page { chat, ..read(web, pane, if name.is_empty() { "Chat de Claude" } else { name }, "") }
+            Page { chat, ..read(web, pane, if name.is_empty() { "Claude" } else { name }, "") }
         } else {
             let title = if title.is_empty() { name } else { title };
             read(web, pane, title, if name == title { "" } else { name })
@@ -92,8 +96,6 @@ fn read(web: &Node, pane: &Node, title: &str, project: &str) -> Page {
     let composer = pane.find(&is_composer).expect("se ha elegido porque lo tiene");
     let buttons = buttons(web, pane, composer);
     let model = pane.find(&|n| n.kind == BUTTON && n.id.starts_with("base-ui") && buttons.iter().any(|b| b.name == n.name));
-    // La última línea dice qué hace y desde qué hora
-    let doing = feed.find(&|n| n.class.contains("group/status")).and_then(|row| row.find(&|n| n.kind == TEXT && n.children.is_empty() && !n.name.trim().is_empty()));
     let draft = composer.value.trim().to_owned();
 
     let articles: Vec<&Node> = feed.children.iter().filter(|n| n.aria == "article").collect();
@@ -115,16 +117,40 @@ fn read(web: &Node, pane: &Node, title: &str, project: &str) -> Page {
             let name = b.name.to_lowercase();
             STOP.iter().any(|stop| name == *stop || (web.value.contains("claude.ai/chat/") && name.starts_with(&format!("{stop} "))))
         }),
+        local: buttons.iter().any(|b| b.name.to_lowercase().split_once(": ").is_some_and(|(what, place)| PLACE.contains(&what) && place.starts_with("local"))),
         buttons,
         mine,
         // Cada mensaje va por su cuenta: solo interesa el último
         said: said.into_iter().collect(),
         draft,
         composer: spot(web, composer, "").nth,
-        doing: doing.map(|n| n.name.trim().to_owned()).unwrap_or_default(),
-        plan: articles.iter().rev().find_map(|n| plan(n)),
+        doing: doing(feed).unwrap_or_default().to_owned(),
+        // En un hilo es un mensaje más; en una sesión de Code va suelta, debajo del último
+        plan: feed.children.iter().rev().find_map(plan),
         chat: false,
     }
+}
+
+/// Lo que hace ahora, que lo dice la última línea de estado. En una sesión de Code, lo que ya hizo también
+/// tiene la suya, con un botón: el de la que está en marcha dice algo más.
+fn doing(feed: &Node) -> Option<&str> {
+    fn words(part: &Node) -> Option<&str> {
+        part.find(&|n| n.kind == TEXT && n.children.is_empty() && !n.name.trim().is_empty()).map(|n| n.name.trim())
+    }
+    let mut boxes = Vec::new();
+    feed.list(&mut boxes);
+    let row = boxes.into_iter().rfind(|n| n.class.contains("group/status"))?;
+    if row.find(&|n| n.class.contains("cds-row")).is_none() {
+        return words(row);
+    }
+    // Al rato lo repite, ya sin ese algo más, para los lectores de pantalla: así vale en cualquier idioma
+    let state = row.find(&|n| n.kind == STATUS).and_then(words);
+    let mut inside = Vec::new();
+    row.list(&mut inside);
+    inside.iter().filter(|n| n.kind == BUTTON).map(|n| n.name.trim()).find_map(|name| match state {
+        Some(text) => (name.len() > text.len() && name.starts_with(text)).then_some(text),
+        None => RUNNING.iter().find_map(|word| name.strip_suffix(word)).map(str::trim),
+    })
 }
 
 /// Si es tuyo, y lo que dice. Empieza con un título que solo leen los lectores de pantalla, como
@@ -137,18 +163,19 @@ fn message(article: &Node) -> Option<(bool, String)> {
     (!text.is_empty()).then(|| (!article.children[start].name.starts_with("Claude"), text))
 }
 
-/// La lista de tareas de un hilo. Cada una se llama «Done» o «In progress» y, pegado, lo que dice.
-fn plan(article: &Node) -> Option<(Vec<Task>, usize)> {
-    let list = article.find(&|n| n.kind == LIST)?;
+/// La lista de tareas. Cada una se llama «Done» o «In progress» y, pegado, lo que dice.
+fn plan(part: &Node) -> Option<(Vec<Task>, usize)> {
+    let list = part.find(&|n| n.kind == LIST)?;
     let tasks: Option<Vec<Task>> = list.children.iter().filter(|n| n.kind == LIST_ITEM).map(|item| {
-        let text = &item.children.first()?.name;
+        // Lo que empieza con código tiene una caja sin nombre: es una lista cualquiera
+        let text = item.children.first().map(|n| &n.name).filter(|text| !text.trim().is_empty())?;
         let state = item.name.strip_suffix(&**text).filter(|state| !state.is_empty())?.trim().to_lowercase();
         let is = |words: &[&str]| words.iter().any(|word| state.contains(word));
         // «Not done» también lleva «done»
         let status = if is(DOING) { "in_progress" } else if state.contains(' ') || !is(DONE) { "pending" } else { "completed" };
         Some(Task { text: text.clone(), status })
     }).collect();
-    let more = article.find(&|n| n.kind == BUTTON && n.name.contains(|c: char| c.is_ascii_digit())).and_then(|b| b.name.split_whitespace().find_map(|word| word.parse().ok()));
+    let more = part.find(&|n| n.kind == BUTTON && n.name.contains(|c: char| c.is_ascii_digit())).and_then(|b| b.name.split_whitespace().find_map(|word| word.parse().ok()));
     tasks.filter(|tasks| !tasks.is_empty()).map(|tasks| (tasks, more.unwrap_or(0)))
 }
 
@@ -211,6 +238,49 @@ mod tests {
         let web = named(DOCUMENT, "document", "", "Claude", vec![named(GROUP, "main", "", "", vec![session])]);
         let View::Talks(pages) = view(&named(50032, "", "", "Subir el salto — Claude", vec![web])) else { panic!() };
         assert_eq!((&*pages[0].title, &*pages[0].project), ("Subir el salto", ""));
+    }
+
+    /// Una sesión de Code que ya estaba abierta al conectar Steerbar, con las cajas que enseña la de verdad
+    fn code(now: &str, says: &str, plan: &[(&str, &str)], place: &str) -> Page {
+        let row = |button: &str, says: &str| named(GROUP, "group", "contents", "", vec![named(GROUP, "group", "group/status flex", "", vec![
+            named(GROUP, "group", "cds-row-line", "", vec![named(BUTTON, "button", "", "Terminal", vec![]), named(BUTTON, "button", "cds-row-control", button, vec![]), text("+2", 0, 1)]),
+            named(STATUS, "status", "sr-only", "", if says.is_empty() { vec![] } else { vec![text(says, 0, 1)] }),
+        ])]);
+        let bullets = named(LIST, "list", "", "", vec![named(LIST_ITEM, "listitem", "", "hud.js: la tarjeta", vec![named(TEXT, "code", "", "", vec![text("hud.js", 0, 1)]), text(": la tarjeta", 0, 1)])]);
+        let mut feed = vec![article("You said: arréglalo", vec![text("arréglalo", 0, 1)]), row("Ran 2 commands", "Ran 2 commands"), text("Voy con ello.", 0, 1), bullets, row("Leer hud.js", "")];
+        if !plan.is_empty() {
+            let items = plan.iter().map(|(state, name)| named(LIST_ITEM, "listitem", "flex", &format!("{state}{name}"), vec![text(name, 0, 1)])).collect();
+            feed.push(named(GROUP, "group", "contents", "", vec![text("Lo miro y lo arreglo.", 0, 1), named(LIST, "list", "select-text", "", items)]));
+        }
+        if !now.is_empty() {
+            feed.push(row(now, says));
+        }
+        // Con «Stop», `pane` pondría además la fila de un hilo
+        let mut session = pane("Primary pane", feed, if now.is_empty() { "Dictate" } else { "Detener" }, "");
+        session.class = "dframe-pane dframe-pane-primary".into();
+        session.children[1].children.push(named(BUTTON, "button", "", place, vec![]));
+        let web = named(DOCUMENT, "document", "", "Claude", vec![named(GROUP, "main", "", "", vec![session])]);
+        let View::Talks(mut pages) = view(&named(50032, "", "", "Subir el salto — Claude", vec![web])) else { panic!() };
+        pages.remove(0)
+    }
+
+    #[test]
+    fn una_sesion_de_code_que_ya_estaba_abierta_ensena_su_plan() {
+        let plan = [("Done", "Leer el código"), ("In progress", "Subir el salto"), ("Not done", "Probarlo")];
+        let page = code("Pasar las pruebas activas", "Pasar las pruebas", &plan, "Environment: Local");
+        let (tasks, more) = page.plan.clone().unwrap();
+        assert_eq!((tasks.iter().map(|t| (&*t.text, t.status)).collect::<Vec<_>>(), more), (vec![("Leer el código", "completed"), ("Subir el salto", "in_progress"), ("Probarlo", "pending")], 0));
+        assert_eq!((page.busy, page.local, &*page.doing), (true, true, "Pasar las pruebas"));
+
+        // Al empezar todavía no lo repite
+        assert_eq!(code("Pasar las pruebas running", "", &plan, "Environment: Local").doing, "Pasar las pruebas");
+        assert_eq!(code("Thinking running", "Thinking", &plan, "Environment: Local").doing, "Thinking");
+        // Ya ha pasado las pruebas y está escribiendo
+        assert_eq!(code("Pasar las pruebas", "Pasar las pruebas", &plan, "Environment: Local").doing, "");
+        // Ha acabado: lo que dicen las líneas que quedan es de antes
+        let page = code("", "", &[], "Entorno: Local");
+        assert_eq!((page.busy, page.local, &*page.doing, page.plan), (false, true, "", None));
+        assert!(!code("", "", &[], "Environment: Cloud").local);
     }
 
     #[test]

@@ -169,5 +169,5 @@ Hay colores que no cambian con ninguna apariencia, para que signifiquen siempre 
 
 - Empieza por `surface`, `raised`, `primary`, `secondary` y `quiet`. Con eso ya tienes nueve décimas partes.
 - `brand` sin decir deja a cada agente con su color. Es lo más cómodo si no quieres hacer una para cada uno.
-- Mírala con un permiso esperando, con el plan a medias y con la isla abierta: son las pantallas que más se usan. `interfaz/index.html`, abierto en el navegador, trae un botón por cada estado.
+- Mírala con un permiso esperando, con el plan a medias y con la isla abierta: son las pantallas que más se usan.
 - [`ejemplos/papel-claro`](ejemplos/papel-claro) es una clara sencilla. [`apariencias/proveedores.json`](apariencias/proveedores.json), una con un estilo para cada agente, con degradados y otra letra.

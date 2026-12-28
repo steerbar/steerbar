@@ -11,8 +11,8 @@ const stage = $('stage'), core = $('core'), msg = $('msg'), detail = $('detail')
    rank más alto o, a igual rank, el más antiguo. Los demás agrandan la tarjeta un rato y se
    recogen solos. */
 const types = {
-  permission: { rank: 2, accent: '#ffd166', label: 'Necesita tu permiso' },
-  question: { rank: 1, accent: '#c9a6ff', label: 'Te hace una pregunta' },
+  permission: { rank: 2, accent: '#ffd166' },
+  question: { rank: 1, accent: '#c9a6ff' },
   done: { accent: '#a4ff70' },
   image: { accent: '#69bfff', ttl: 14000 },
   ack: { accent: '#ff9bb5', ttl: 4000 },
@@ -25,12 +25,6 @@ const WAIT_GRACE = 700       // lo que se espera al detalle de un permiso antes 
 const ENTER = 80             // el ratón tiene que quedarse un poco para que salgan los botones
 const LINGER = 300           // y aguantan un poco cuando se sale
 const reading = text => clamp(4000 + text.length * 60, 9000, 25000)
-
-const actions = {
-  once: { label: 'Permitir', done: 'Permitido' },
-  always: { label: 'Siempre', done: 'Regla guardada' },
-  deny: { label: 'Denegar', done: 'Denegado' },
-}
 
 const sessions = new Map()
 const sent = new Map()       // mensajes enviados que aún no se han entregado

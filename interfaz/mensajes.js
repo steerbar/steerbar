@@ -10,7 +10,7 @@ async function message(id, text, from) {
   sent.set(command, { session: id, text })
   pop(a, { type: 'ack', session: id, message: command, status: 'queued', reason: '', text, from, bad: false }, 0)
   refresh()
-  const r = s?.online ? await api('/ui/send', { session: id, id: command, text }) : { ok: false, reason: 'Esa conversación está cerrada en ' + APPS[a].name }
+  const r = s?.online ? await api('/ui/send', { session: id, id: command, text }) : { ok: false, reason: tr('send.closed', { app: APPS[a].name }) }
   if (!r.ok) unsent(command, r.reason + '.')
 }
 
@@ -27,8 +27,8 @@ function messageStatus(m) {
     return
   }
   unsent(m.id, /was stopped/.test(m.reason)
-    ? 'No enviado: lo has parado. Escribe algo en ' + APPS[a].name + ' para que siga.'
-    : /removed from the queue/.test(m.reason) ? 'No enviado: se ha parado antes de leerlo.' : 'No enviado: ' + m.reason)
+    ? tr('send.stopped', { app: APPS[a].name })
+    : /removed from the queue/.test(m.reason) ? tr('send.removed') : tr('send.failed', { reason: explain(m.reason) }))
 }
 
 /* Un mensaje que no llega vuelve al cuadro de texto, si no has empezado otro */

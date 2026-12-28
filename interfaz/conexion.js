@@ -17,9 +17,9 @@ let api = async (path, body) => {
   try {
     const r = await fetch(path, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) })
     const data = await r.json().catch(() => ({}))
-    return r.ok ? { ok: true, ...data } : { ok: false, reason: data.reason || 'Steerbar no responde' }
+    return r.ok ? { ok: true, ...data } : { ok: false, reason: explain(data.reason) || tr('network.unavailable') }
   } catch {
-    return { ok: false, reason: 'Steerbar no responde' }
+    return { ok: false, reason: tr('network.unavailable') }
   }
 }
 let download = async id => {
@@ -35,7 +35,7 @@ async function listen() {
   while (true) {
     try {
       const r = await fetch('/ui/events', { headers })
-      if (r.status === 401) { offline = 'Steerbar se ha reiniciado. Vuelve a abrirlo.'; return refresh() }
+      if (r.status === 401) { offline = tr('network.restart'); return refresh() }
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
       for (let rest = ''; ;) {
         const { value, done } = await reader.read()
@@ -45,7 +45,7 @@ async function listen() {
         for (const line of lines) receive(JSON.parse(line))
       }
     } catch { /* se vuelve a intentar */ }
-    offline = 'Reintentando…'
+    offline = tr('network.retry')
     refresh()
     await new Promise(r => setTimeout(r, 1000))
   }

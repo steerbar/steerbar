@@ -16,9 +16,9 @@ function button(text, cls, fn) {
 
 /* Lo que no se lee en el comando ni en el cambio, y también decide qué hace */
 const ALSO = {
-  replace_all: 'Cambia todas las veces que sale en el archivo',
-  run_in_background: 'Se queda en marcha en segundo plano',
-  dangerouslyDisableSandbox: 'Se ejecuta sin aislamiento (sandbox)',
+  replace_all: 'permission.replace_all',
+  run_in_background: 'permission.run_in_background',
+  dangerouslyDisableSandbox: 'permission.dangerouslyDisableSandbox',
 }
 
 /* Un carácter puede no verse, o dar la vuelta a lo que se lee: con ellos, un comando parece otro.
@@ -39,10 +39,17 @@ function commandBox({ tool, input: i, kind }, above = false) {
   const box = el('div', 'cmd' + (kind === 'plan' ? ' words plan' : '')), told = new Set([...(above ? TOLD : []), ...(EXTRA[tool] ?? [])])
   if (i.description && !about(i)) told.delete('description')
   const say = name => { told.add(name); return plainly(i[name]) }
+  // En un permiso todo se enseña tal como llega; en un paso de Codex, cuántos archivos más ha tocado
+  const target = () => {
+    const path = say('file_path')
+    if (above) return path
+    told.add('more')
+    return i.more ? tr('tool.more', { file: path, count: i.more }) : path || tr('tool.files')
+  }
   const lines = (name, cls) => { for (const line of say(name).split('\n')) box.append(el('div', cls, (cls === 'out' ? '− ' : '+ ') + line)) }
   if (kind === 'plan') { box.append(rich(say('plan'))); return box }
-  if (tool === 'Edit') { box.append(el('b', '', say('file_path'))); lines('old_string', 'out'); lines('new_string', 'in') }
-  else if (tool === 'Write') { box.append(el('b', '', say('file_path'))); lines('content', 'in') }
+  if (tool === 'Edit') { box.append(el('b', '', target())); lines('old_string', 'out'); lines('new_string', 'in') }
+  else if (tool === 'Write') { box.append(el('b', '', target())); lines('content', 'in') }
   else if (tool === 'WebFetch') box.append(say('url'))
   else if (i.command != null) box.append(say('command'))
   const rest = Object.entries(i).filter(([k]) => !told.has(k)).map(([k, v]) => plainly(k + ': ' + (typeof v === 'string' ? v : JSON.stringify(v, null, 1))))
@@ -54,46 +61,47 @@ function commandBox({ tool, input: i, kind }, above = false) {
 function heading(n, text, count = '') {
   const what = el('p', 'what'), agent = n.request.agent && sessions.get(n.session)?.agents.find(x => x.id === n.request.agent)
   what.append(el('span', 'more', count), text)
-  return agent && !n.separate ? [what, el('p', 'about', 'Lo pide el subagente «' + agent.name + '»')] : [what]
+  return agent && !n.separate ? [what, el('p', 'about', tr('permission.agent', { name: agent.name }))] : [what]
 }
 
 function permissionBox(n) {
   const r = n.request, plan = r.kind === 'plan', box = el('div'), buttons = el('div', 'acts')
   // «Siempre» guarda una regla: se ve cuál desde el principio y hay que mantenerlo pulsado
   const rules = plan ? [] : (r.rules ?? []).map(x => x.toolName + (x.ruleContent ? '(' + x.ruleContent + ')' : ''))
-  const what = plan ? 'Te propone un plan' : ASKS[r.tool] ?? 'Quiere usar «' + brief(r.tool, r.input) + '»', from = mcp(r.tool)?.[1].replaceAll('_', ' ')
+  const from = mcp(r.tool)?.[1].replaceAll('_', ' '), tool = plan || Object.hasOwn(ASKS, r.tool) ? '' : brief(r.tool, r.input)
+  const what = plan ? tr('status.plan') : Object.hasOwn(ASKS, r.tool) ? tr(ASKS[r.tool]) : tr('permission.use', { tool })
   box.append(...heading(n, plainly(what)))
-  if (from && !what.endsWith('(' + from + ')»')) box.append(el('p', 'about', 'Es una herramienta de «' + plainly(from) + '»'))
+  if (from && !tool?.endsWith('(' + from + ')')) box.append(el('p', 'about', tr('permission.source', { name: plainly(from) })))
   if (!plan && about(r.input)) box.append(el('p', 'about', plainly(about(r.input))))
-  for (const k in ALSO) if (r.input[k]) box.append(el('p', 'about', ALSO[k]))
+  for (const k in ALSO) if (r.input[k]) box.append(el('p', 'about', tr(ALSO[k])))
   // Con un plan, Claude puede pedir de paso que luego no le haga falta preguntar por algunas cosas
   const later = plan && Array.isArray(r.input.allowedPrompts) ? r.input.allowedPrompts.map(x => plainly(x?.prompt)).filter(Boolean) : []
-  if (later.length) box.append(el('p', 'about', 'Si lo apruebas, después podrá sin preguntar: ' + later.join(', ')))
+  if (later.length) box.append(el('p', 'about', tr('permission.later', { list: later.join(', ') })))
   const command = commandBox(r, true)
-  if (command.textContent.includes('‹U+')) box.append(el('p', 'about', 'Lleva caracteres que no se ven. Son los que van entre ‹ y ›.'))
+  if (command.textContent.includes('‹U+')) box.append(el('p', 'about', tr('permission.invisible')))
   box.append(command, buttons)
-  buttons.append(button(plan ? 'Aprobar' : actions.once.label, 'yes', e => decide(n, 'once', e)))
+  buttons.append(button(plan ? tr('permission.approve') : tr('permission.once'), 'yes', e => decide(n, 'once', e)))
   if (rules.length) {
-    const always = button(actions.always.label, 'always', () => {}), fill = el('span', 'fill')
+    const always = button(tr('permission.always'), 'always', () => {}), fill = el('span', 'fill')
     fill.ariaHidden = 'true'
-    fill.append(el('span', '', actions.always.label))
+    fill.append(el('span', '', tr('permission.always')))
     always.append(fill)
     Move.hold(always, fill, () => ready() && !n.sending && (n.separate ? panel === 'approvals' && selectedRequest() === n && box.isConnected && !box.inert : n === topNotice(app)), e => decide(n, 'always', e))
     buttons.append(always)
-    const hint = el('p', 'hint', 'Mantén pulsado «Siempre» y no volverá a preguntar en este proyecto por: ')
+    const hint = el('p', 'hint', tr('permission.hold'))
     rules.forEach((rule, i) => hint.append(i ? ', ' : '', el('code', '', plainly(rule))))
     box.append(hint)
   }
-  buttons.append(button(plan ? 'Seguir planeando' : actions.deny.label, 'deny', e => decide(n, 'deny', e)))
-  if (r.app) box.append(button('Contestar en ' + APPS[appOf(r)].name, 'link', () => leave(n)))
+  buttons.append(button(plan ? tr('permission.continue') : tr('permission.deny'), 'deny', e => decide(n, 'deny', e)))
+  if (r.app) box.append(button(tr('permission.inApp', { app: APPS[appOf(r)].name }), 'link', () => leave(n)))
   if (n.error) box.append(el('p', 'hint error', n.error))
   return box
 }
 
 function questionBox(n) {
   const list = n.request.input.questions, q = list[n.step], many = q.multiSelect, picks = n.picks[n.step] ??= new Set()
-  const box = el('div', many ? 'many' : ''), next = button(n.step + 1 < list.length ? 'Siguiente' : 'Enviar', 'next', () => answerStep(n, [...picks].join(', ')))
-  box.append(...heading(n, q.question, list.length > 1 ? `${n.step + 1} de ${list.length}` : ''))
+  const box = el('div', many ? 'many' : ''), next = button(n.step + 1 < list.length ? tr('common.next') : tr('common.send'), 'next', () => answerStep(n, [...picks].join(', ')))
+  box.append(...heading(n, q.question, list.length > 1 ? tr('question.step', { step: n.step + 1, total: list.length }) : ''))
   const options = (q.options ?? []).map(o => {
     const b = copy('t-option')
     b.querySelector('b').textContent = o.label
@@ -115,8 +123,8 @@ function questionBox(n) {
   show()
   box.append(...options)
   if (many) box.append(next)
-  if (n.step) box.append(button('Volver a la anterior', 'link', () => { n.step--; refresh() }))
-  else if (n.request.loose) box.append(button('Ahora no', 'link', () => settle(n, {})))
+  if (n.step) box.append(button(tr('question.back'), 'link', () => { n.step--; refresh() }))
+  else if (n.request.loose) box.append(button(tr('question.later'), 'link', () => settle(n, {})))
   if (n.error) box.append(el('p', 'hint error', n.error))
   return box
 }
@@ -124,7 +132,7 @@ function questionBox(n) {
 /* Claude pregunta en una ventana suya, y desde aquí no se puede contestar */
 function elsewhereBox(n) {
   const box = el('div'), row = el('div', 'elsewhere'), words = el('div')
-  words.append(el('p', 'what', 'Contéstale en ' + APPS[appOfId(n.session)].name), el('p', 'hint', n.text + ' Desde aquí no se puede responder.'))
+  words.append(el('p', 'what', tr('question.elsewhere', { app: APPS[appOfId(n.session)].name })), el('p', 'hint', tr('question.readOnly', { request: n.text })))
   row.append(icon('window'), words)
   box.append(row)
   for (const q of (n.type === 'question' && sessions.get(n.session)?.asking) || []) {
@@ -133,7 +141,7 @@ function elsewhereBox(n) {
     for (const o of q.options) ask.append(el('span', '', o.label))
     box.append(ask)
   }
-  box.title = 'Pulsa para quitar este aviso'
+  box.title = tr('notice.dismiss')
   box.onclick = () => { if (ready()) { dropNotices(app, x => x === n); refresh() } }
   return box
 }
@@ -148,28 +156,28 @@ function sentBox(n) {
 function drawSent(one, n) {
   one.classList.toggle('delivered', n.status === 'delivered')
   one.classList.toggle('refused', n.status === 'refused')
-  one.querySelector('.hint').textContent = { delivered: 'Entregado', refused: n.reason }[n.status] ?? 'En cola: le llega ' + arrival(sessions.get(sent.get(n.message)?.session))
+  one.querySelector('.hint').textContent = { delivered: tr('send.delivered'), refused: n.reason }[n.status] ?? arrival(sessions.get(sent.get(n.message)?.session))
 }
 /* Claude lee los mensajes entre un paso y otro; ChatGPT, al terminar el turno. De los demás no se sabe */
-const arrival = s => (s?.app === 'claude' ? 'en su próximo paso' : s?.status === 'idle' ? 'en unos segundos' : s?.app === 'chatgpt' ? 'cuando acabe este turno' : 'en cuanto pueda')
+const arrival = s => tr(s?.app === 'claude' ? 'queue.next' : s?.status === 'idle' ? 'queue.soon' : s?.app === 'chatgpt' ? 'queue.turn' : 'queue.ready')
 
 /* Por qué no hay nada que enseñar y qué se puede hacer: título, explicación y botón */
 function nothing(s) {
   const { id, name, own } = APPS[app]
-  if (offline) return ['Sin conexión con Steerbar', offline]
-  if ((awaitingSnapshot || s?.stale) && !topNotice(app)) return ['Empezando…', '', 'loading']
+  if (offline) return [tr('empty.disconnected'), offline]
+  if ((awaitingSnapshot || s?.stale) && !topNotice(app)) return [tr('empty.starting'), '', 'loading']
   if (s) return null
-  if (panel === 'setup') return ['Esto es Steerbar', 'Aquí ves en directo lo que hacen tus agentes, y les contestas sin salir de lo que estés haciendo.']
-  if (devices && !connected().length) return ['Bienvenido a Steerbar', 'Abre Claude o ChatGPT para detectar tus sesiones.', 'Configurar', preferences.welcomed ? 'add' : 'setup']
-  if ((viewOf(app).mode || viewOf(app).project) && state[app].pinned !== NEW) return ['No hay sesiones en esta vista', 'Cambia el filtro o elige una conversación para fijarla.', 'Ver conversaciones', 'sessions']
-  if (state[app].pinned === NEW && expected?.app === app) return ['Empezando la conversación', 'Tu mensaje va camino de ' + name + '. En unos segundos saldrá aquí.']
-  if (state[app].pinned === NEW) return ['Conversación nueva', !own ? 'Escribe abajo el primer mensaje.' : id === 'chatgpt' ? 'Escribe abajo el primer mensaje. Se abre en la ventana de ChatGPT, sin ponerse delante.' : 'Escribe abajo qué quieres que haga. Se abre en la ventana de Claude, sin ponerse delante, y con la carpeta que tenga puesta allí.']
-  if (ofApp(app).some(s => hiddenTabs.has(app + keyOf(s)))) return ['Pestañas ocultas', 'Elige una conversación para volver a verla.', 'Ver conversaciones', 'sessions']
+  if (panel === 'setup') return [tr('empty.intro'), tr('empty.description')]
+  if (devices && !connected().length) return [tr('empty.welcome'), tr('empty.detect'), tr('empty.setup'), preferences.welcomed ? 'add' : 'setup']
+  if ((viewOf(app).mode || viewOf(app).project) && state[app].pinned !== NEW) return [tr('empty.filtered'), tr('empty.filter'), tr('empty.view'), 'sessions']
+  if (state[app].pinned === NEW && expected?.app === app) return [tr('empty.begin'), tr('empty.sending', { name })]
+  if (state[app].pinned === NEW) return [tr('empty.new'), !own ? tr('empty.write') : id === 'chatgpt' ? tr('empty.chat') : tr('empty.claude')]
+  if (ofApp(app).some(s => hiddenTabs.has(app + keyOf(s)))) return [tr('empty.hidden'), tr('empty.restore'), tr('empty.view'), 'sessions']
   if (!own) return idleAgent(app)
-  if (id === 'chatgpt') return ['Todavía no hay ninguna conversación', 'Abre la ventana de ChatGPT y escríbele algo: su chat normal, como Instant, se lee de ahí. Las de Codex que corren en tu PC salen solas.']
-  if (plugin === 'missing') return ['Claude no está conectado', 'Steerbar copia un plugin en tu carpeta de Claude Code. No cambia nada más.', 'Conectar Claude']
-  if (plugin === 'old') return ['Hay que actualizar la conexión', 'El plugin que tiene Claude es de una versión anterior de Steerbar.', 'Actualizar la conexión']
-  return ['Todavía no hay ninguna sesión', 'Escribe algo en la pestaña Code de Claude, o en Claude Code, y aparecerá aquí.']
+  if (id === 'chatgpt') return [tr('empty.noChats'), tr('empty.startChat')]
+  if (plugin === 'missing') return [tr('empty.noClaude'), tr('empty.plugin'), tr('setup.connect')]
+  if (plugin === 'old') return [tr('empty.update'), tr('empty.old'), tr('setup.update')]
+  return [tr('empty.noSessions'), tr('empty.startClaude')]
 }
 function nothingBox([title, text, action, target]) {
   const box = el('div', 'nothing')
@@ -203,7 +211,7 @@ function drawNotice(n) {
   if (n.type === 'ack') {
     if (n.message) return showBox(msg, sentBox(n))
     const box = el('div')
-    box.append(el('p', 'hint' + (n.bad ? ' error' : ''), n.text))
+    box.append(el('p', 'hint' + (n.bad ? ' error' : ''), typeof n.text === 'function' ? n.text() : n.text))
     return showBox(msg, box)
   }
   const box = !n.canReply ? elsewhereBox(n) : n.type === 'question' ? questionBox(n) : permissionBox(n)
@@ -214,15 +222,15 @@ function drawNotice(n) {
 /* Lo que dice el agente mientras trabaja y, al terminar, el principio de su respuesta */
 function drawSaid(n, text, other) {
   const said = $('said')
-  if (said.hidden || said.notice !== n) {      // el mismo texto que crece conserva su caja
-    const more = button('Ver entera', 'link', () => { const s = sessions.get(n.session); if (s && s !== shown(app)) go(app, keyOf(s)); openPanel('final') })
+  if (said.hidden || said.notice !== n || said.lang !== locale) {      // el mismo texto que crece conserva su caja
+    const more = button(tr('answer.full'), 'link', () => { const s = sessions.get(n.session); if (s && s !== shown(app)) go(app, keyOf(s)); openPanel('final') })
     const words = el('div', 'words'), box = n.type === 'done' ? el('div') : el('div', 'speech')
     if (n.type === 'done') {
       const one = copy('t-done'), tell = one.querySelector('.tell')
       one.querySelector('.seal').classList.add(n.bad ? 'wrong' : 'good')
-      tell.append(el('p', 'what', n.refused ? APPS[app].name + ' ha preferido no seguir' : n.bad ? 'Se ha parado por un error' : 'Listo'))
+      tell.append(el('p', 'what', n.refused ? tr('answer.refused', { app: APPS[app].name }) : n.bad ? tr('status.failed') : tr('answer.done')))
       if (other) tell.append(el('p', 'about', other))
-      const hide = button('Ocultar', 'link quiet', () => {
+      const hide = button(tr('common.hide'), 'link quiet', () => {
         hiddenFinals.add(sessions.get(n.session)?.turn?.id)
         if (glow?.session === n.session) glow = null
         dropNotices(app, x => x.type === 'done' && x.session === n.session)
@@ -234,6 +242,7 @@ function drawSaid(n, text, other) {
       box.append(one)
     } else box.append(words, more)
     showBox(said, box)
+    said.lang = locale
     said.notice = n
   }
   const box = said.lastElementChild, words = box.querySelector('.words')
@@ -250,7 +259,7 @@ function drawShot(n) {
     const { img } = n.shots[k]
     box.querySelector('.shot-big')?.remove()
     img.className = 'shot-big'
-    img.alt = 'Captura'
+    img.alt = tr('shots.one')
     img.onclick = () => openPanel('shots')
     box.prepend(img)
     ;[...strip.children].forEach((b, i) => b.classList.toggle('on', i === k))
@@ -259,7 +268,7 @@ function drawShot(n) {
     n.shots.forEach(({ img }, k) => {
       const b = button('', '', () => pick(k)), small = el('img')
       small.src = img.src
-      small.alt = 'Ver la captura ' + (k + 1)
+      small.alt = tr('shots.view', { index: k + 1 })
       b.append(small)
       strip.append(b)
     })
@@ -270,13 +279,14 @@ function drawShot(n) {
 }
 
 const TASK = { completed: 'done', in_progress: 'now' }
-const TOOL = { ok: ['done'], error: ['bad', 'falló'], denied: ['no', 'denegado'], stopped: ['no', 'parado'] }
+const toolStates = () => ({ ok: ['done'], error: ['bad', tr('task.failed')], denied: ['no', tr('task.denied')], stopped: ['no', tr('task.stopped')] })
 
 /* El plan de Claude. Si no lleva ninguno, sus últimas acciones, menos la que espera tu permiso. */
 function rowsOf(s) {
   if (!s) return []
   if (s.tasks.length) return s.tasks.map(t => ({ id: 't' + t.id, text: t.subject, state: TASK[t.status] ?? 'todo' }))
   const wait = state[appOf(s)].notices.map(n => n.request).filter(r => r?.session === s.id)
+  const TOOL = toolStates()
   const asks = t => wait.some(r => r.id === t.id || (r.app && !r.agent && !t.end))
   return s.tools.filter(t => !t.agent && t.turn === s.turn?.id && !HIDDEN.test(t.name) && !asks(t)).slice(-5).map(t => {
     const [look, note = t.end - t.at >= 1000 ? clock(t.end - t.at) : ''] = t.end ? TOOL[t.status] ?? TOOL.ok : ['now', '']
@@ -311,7 +321,7 @@ function drawRows(s, rows, waiting) {
 
 function drawHead(s) {
   $('project').replaceChildren(el('span', '', s ? called(s) : ''))
-  $('project').title = s ? ['Cambiar de sesión', called(s), !scratch(s) && s.project, s.cwd].filter(Boolean).join('\n') : ''
+  $('project').title = s ? [tr('session.switch'), called(s), !scratch(s) && s.project, s.cwd].filter(Boolean).join('\n') : ''
   // Un hilo de Claude puede tener parte del plan recogida: entonces no se sabe la cuenta
   $('count').textContent = s?.tasks.length && !s.more ? s.tasks.filter(t => t.status === 'completed').length + '/' + s.tasks.length : ''
 }
@@ -323,7 +333,7 @@ const markOf = s => (!s.online ? '' : awaits(s) ? 'wait' : s.status === 'busy' ?
 /* Redibuja una zona solo si ha cambiado lo que enseña */
 const drawn = {}
 function once(zone, data, draw) {
-  const sig = JSON.stringify(data) ?? ''
+  const sig = locale + ':' + JSON.stringify(data)
   if (drawn[zone] === sig) return
   drawn[zone] = sig
   draw()
@@ -334,6 +344,7 @@ function render() {
   if (stage.hidden) return       // oculta no se puede medir; al volver se dibuja lo que haya
   if (panel === 'approvals' && !separateRequests().length) openPanel('')
   syncApps()
+  if (pinPosition.lang !== locale) { pinPosition.lang = locale; showPin(fixedPosition) }
   presentResult()
   updateRest()
   stage.classList.toggle('ready', resting)
@@ -388,7 +399,7 @@ function render() {
   landing = null
   for (const n of st.notices) if (n.from) n.from = null
   if (note?.message && !none) drawSent(msg.lastElementChild.firstElementChild, note)
-  const more = top && !(top.request?.input.questions?.length > 1) && msg.lastElementChild.querySelector('.more'), waiting = st.notices.filter(n => needsReply(n) && !n.later && !n.separate).length, turn = waiting > 1 ? '1 de ' + waiting : ''
+  const more = top && !(top.request?.input.questions?.length > 1) && msg.lastElementChild.querySelector('.more'), waiting = st.notices.filter(n => needsReply(n) && !n.later && !n.separate).length, turn = waiting > 1 ? tr('question.step', { step: 1, total: waiting }) : ''
   if (more && more.textContent !== turn) more.textContent = turn
 
   /* El borde se enciende si espera algo de ti o si ha terminado. La luz solo da la vuelta si no
@@ -419,9 +430,9 @@ function render() {
 
   const limit = pressing(app), used = limit?.percentUsed, share = Math.round(used ?? 0), week = limit?.kind === 'seven_day'
   $('spent').hidden = $('used').hidden = used == null
-  $('spent').title = week ? 'Uso de tu límite semanal' : 'Uso de tu sesión de 5 horas'
-  $('spent').ariaLabel = share + (week ? ' % de tu límite semanal' : ' % de tu sesión de 5 horas')
-  $('spent').lastElementChild.textContent = week ? 'de la semana' : 'de 5 h'
+  $('spent').title = week ? tr('meter.weekHint') : tr('meter.sessionHint')
+  $('spent').ariaLabel = tr(week ? 'meter.weekly' : 'meter.session', { percent: share })
+  $('spent').lastElementChild.textContent = week ? tr('meter.weekOf') : tr('meter.sessionOf')
   $('used').style.transform = `scaleX(${clamp(share / 100, 0, 1)})`
   $('foot').classList.toggle('high', used >= 80 && used < 95)
   $('foot').classList.toggle('full', used >= 95)
@@ -432,10 +443,10 @@ function render() {
   const filled = s?.context?.percent, context = filled == null && s ? '' : Math.round(filled ?? 0)
   Move.dots($('agents').firstElementChild, Math.min(6, agents))
   Move.roll($('agents').lastElementChild, agents)
-  $('agents').ariaLabel = 'Subagentes: ' + agents
+  $('agents').ariaLabel = tr('agents.count', { count: agents })
   $('arc').style.strokeDasharray = (context || 0) + ' 100'
   Move.roll($('usage').lastElementChild, context)
-  $('usage').ariaLabel = 'Rendimiento' + (context === '' ? '' : '. Contexto: ' + context + ' %')
+  $('usage').ariaLabel = context === '' ? tr('meter.title') : tr('meter.context', { percent: context })
 
   const pictures = s?.images ?? []
   once('pile', pictures.map(i => i.id), () => {
@@ -443,13 +454,13 @@ function render() {
     photo.toggleAttribute('hidden', pictures.length > 0)
     num.hidden = !pictures.length
     Move.roll(num, pictures.length)
-    $('shots').ariaLabel = 'Capturas: ' + pictures.length
+    $('shots').ariaLabel = tr('shots.count', { count: pictures.length })
     pile.replaceChildren(...pictures.slice(-3).map(p => { const img = el('img'); img.alt = ''; urlOf(p.id).then(url => { img.src = url }); return img }))
   })
 
   // A un agente que solo se puede mirar también se le contesta si pide permiso o pregunta algo
   const open = takesText(top) || (starting ? may(app, 'new') : !!s?.online && may(app, 'write'))
-  input.placeholder = talk.on ? (talk.ending ? 'Un momento…' : 'Te escucho…') : !takesText(top) ? (may(app, starting ? 'new' : 'write') ? 'Escribe a ' + APPS[app].name + '…' : 'Aquí solo se puede mirar') : top.type === 'question' ? 'Otra respuesta…' : top.request.kind === 'plan' ? 'Di qué cambiarías…' : 'Deniega y di qué hacer…'
+  input.placeholder = talk.on ? (talk.ending ? tr('common.wait') : tr('input.listen')) : !takesText(top) ? (may(app, starting ? 'new' : 'write') ? tr('input.write', { app: APPS[app].name }) : tr('input.readOnly')) : top.type === 'question' ? tr('input.other') : top.request.kind === 'plan' ? tr('input.plan') : tr('input.deny')
   input.disabled = $('dictate').disabled = !open
   drawTabs()
   renderPanel()

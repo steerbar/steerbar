@@ -28,7 +28,7 @@ function requestSource(n) {
   const child = n.request.agent || n.session
   const owner = sessions.get(n.session) ?? ofApp(a).find(s => s.agents.some(x => x.id === child))
   const agent = owner?.agents.find(x => x.id === child)
-  return [APPS[a].name, owner ? called(owner) : 'Sesión sin identificar', agent?.name || (n.request.agent && 'Subagente')].filter(Boolean).join(' · ')
+  return [APPS[a].name, owner ? called(owner) : tr('requests.unknown'), agent?.name || (n.request.agent && tr('requests.agent'))].filter(Boolean).join(' · ')
 }
 function requestsPanel() {
   const list = separateRequests(), n = selectedRequest()
@@ -58,10 +58,10 @@ function requestsPanel() {
     field.disabled = !!n.sending
     field.onpointerdown = () => window_('focus')
     field.onblur = releaseTypingFocus
-    field.placeholder = field.ariaLabel = 'Responder a esta pregunta'
+    field.placeholder = field.ariaLabel = tr('requests.reply')
     field.value = n.written?.[n.step] ?? ''
     field.oninput = () => { (n.written ??= [])[n.step] = field.value }
-    send = button(n.step + 1 < n.request.input.questions.length ? 'Siguiente' : 'Enviar respuesta', 'link', () => {
+    send = button(n.step + 1 < n.request.input.questions.length ? tr('common.next') : tr('requests.send'), 'link', () => {
       if (field.value.trim() && !n.sending) answerStep(n, field.value.trim())
     })
     send.disabled = true
@@ -85,7 +85,7 @@ function requestsPanel() {
       box.classList.add('awake')
     }
   }, CLICK_GUARD)
-  else entries.push(el('p', 'hint', 'Esperando confirmación…'))
+  else entries.push(el('p', 'hint', tr('requests.wait')))
   return entries
 }
 
@@ -95,9 +95,9 @@ const offers = []
 function newEntry(a) {
   const { id, name } = APPS[a]
   const [title, note] = {
-    claude: ['Sesión nueva de Claude', 'Se abre en su ventana, sin ponerse delante'],
-    chatgpt: ['Chat nuevo de ChatGPT', 'Como los de Instant. Se abre en su ventana'],
-  }[id] ?? ['Conversación nueva de ' + name, 'Empieza al mandar el primer mensaje']
+    claude: [tr('new.claude'), tr('new.background')],
+    chatgpt: [tr('new.chat'), tr('new.instant')],
+  }[id] ?? [tr('new.other', { name }), tr('new.first')]
   return entry(id === 'chatgpt' ? icon('bolt') : iconOf(a), title, null, note, () => fresh(a))
 }
 
@@ -106,71 +106,72 @@ function newEntry(a) {
 let board = null, picked = null
 const panels = {
   approvals: {
-    title: () => 'Solicitudes pendientes · ' + separateRequests().length,
+    title: () => tr('tabs.pending', { count: separateRequests().length }),
     data: () => {
       const n = selectedRequest()
       return [n?.id, n?.step, n?.sending, n?.failed, separateRequests().map(r => [r.id, requestSource(r)])]
     },
     draw: requestsPanel,
   },
-  options: { title: () => 'Opciones', open: () => syncOptions(), data: () => [desktopOptions, preferences.width, preferences.idle, settingError, skinName()], draw: optionsPanel },
-  personal: { title: () => 'Título y favoritos', data: () => [editingSession, sessions.has(editingSession)], draw: localPanel },
-  filters: { title: () => 'Pestañas de ' + APPS[app].name, data: () => [viewOf(app), ofApp(app).map(s => s.project)], draw: filtersPanel },
+  options: { title: () => tr('options.title'), open: () => syncOptions(), data: () => [desktopOptions, preferences.width, preferences.idle, settingError, skinName()], draw: optionsPanel },
+  personal: { title: () => tr('session.title'), data: () => [editingSession, sessions.has(editingSession)], draw: localPanel },
+  filters: { title: () => tr('tabs.provider', { app: APPS[app].name }), data: () => [viewOf(app), ofApp(app).map(s => s.project)], draw: filtersPanel },
   sessions: {
-    title: () => 'Conversaciones',
+    title: () => tr('session.list'),
     data: () => [here(), state[app].pinned, ofApp(app).map(s => [s.id, called(s), s.project, markOf(s), statusOf(s)])],
     draw() {
       const now = state[app].pinned && here(), list = ofApp(app).sort((x, y) => y.online - x.online || (y.turn?.at ?? 0) - (x.turn?.at ?? 0))
       return [
         ...viewTools(),
-        entry(null, 'Automático', !now && icon('check'), 'La que trabaja o la que te necesita', () => go(app, '')),
+        entry(null, tr('session.auto'), !now && icon('check'), tr('session.autoHint'), () => go(app, '')),
         ...list.map(s => entry(mark(markOf(s)), called(s), now === keyOf(s) && icon('check'), [statusOf(s)[0], !scratch(s) && called(s) !== s.project && s.project].filter(Boolean).join(' · '), () => go(app, keyOf(s)))),
-        el('div', 'muted', 'Clic derecho en una pestaña para cambiar su título o fijarla en Steerbar.'),
+        el('div', 'muted', tr('session.rightClick')),
       ]
     },
   },
   agents: {
-    title: () => 'Subagentes activos: ' + (shown(app)?.agents.filter(x => !x.end && !x.review).length ?? 0),
+    title: () => tr('agents.active', { count: shown(app)?.agents.filter(x => !x.end && !x.review).length ?? 0 }),
     data: () => shown(app)?.agents,
     draw() {
       const list = shown(app)?.agents ?? []
-      if (!list.length) return [el('div', 'muted', 'Esta sesión no ha lanzado ninguno.')]
-      const ended = { completed: 'Terminado', failed: 'Ha fallado', killed: 'Parado', stopped: 'Parado' }
+      if (!list.length) return [el('div', 'muted', tr('agents.none'))]
+      const ended = { completed: tr('status.done'), failed: tr('agents.failed'), killed: tr('status.stopped'), stopped: tr('status.stopped') }
       const reviews = list.filter(x => x.review)
       const entries = list.filter(x => !x.review).sort((x, y) => !!x.end - !!y.end || y.at - x.at).map(x => {
         const time = el('span', 'muted', clock((x.end || Date.now()) - x.at))
         if (!x.end) time.dataset.since = x.at
-        return entry(copy('t-row').firstElementChild, x.name, time, x.end ? ended[x.status] ?? 'Terminado' : x.tool ? doing(x.tool.name, x.tool.input) : 'Trabajando', null, !x.end ? 'now' : x.status === 'failed' ? 'bad' : 'done')
+        return entry(copy('t-row').firstElementChild, x.name, time, x.end ? ended[x.status] ?? tr('status.done') : x.tool ? doing(x.tool.name, x.tool.input) : tr('status.working'), null, !x.end ? 'now' : x.status === 'failed' ? 'bad' : 'done')
       })
       if (reviews.length) {
         const active = reviews.filter(x => !x.end).length
-        const note = active ? 'Revisión automática en curso' : reviews.length === 1 ? 'Revisión automática finalizada' : 'Revisiones automáticas finalizadas'
+        const note = active ? tr('agents.reviewing') : tr('agents.review', { count: reviews.length })
         entries.push(entry(mark(active ? 'busy' : ''), 'Guardian', el('span', 'muted', String(reviews.length)), note))
       }
       return entries
     },
   },
   usage: {
-    title: () => 'Rendimiento',
-    data: () => { const s = shown(app); return [s?.id, !s?.pace] },
+    title: () => tr('meter.title'),
+    data: () => { const s = shown(app); return [s?.id, !s?.pace, isUnlinked(s)] },
     draw() {
       const s = shown(app)
       board = s?.pace ? paceBoard() : null
-      const now = board?.box ?? el('div', 'muted', s ? 'Esta conversación se abrió con una versión anterior de Steerbar. Ciérrala y vuelve a abrirla para ver su ritmo.' : 'Aún no hay ninguna conversación.')
+      const now = board?.box ?? el('div', 'muted', s ? tr('meter.old') : tr('meter.empty'))
+      const why = isUnlinked(s) ? [el('div', 'muted', tr('notice.unlinked'))] : []
       // El marcador se cuenta desde la transcripción, que solo se conoce la de los de casa
-      return s && APPS[appOf(s)].own ? [now, scoreEntry()] : [now]
+      return s && APPS[appOf(s)].own ? [now, ...why, scoreEntry()] : [now]
     },
   },
   shots: {
-    title: () => 'Capturas: ' + (shown(app)?.images.length ?? 0),
+    title: () => tr('shots.count', { count: shown(app)?.images.length ?? 0 }),
     data: () => [shown(app)?.id, shown(app)?.images],
     draw() {
       const list = shown(app)?.images ?? []
-      if (!list.length) return [el('div', 'muted', 'Todavía no hay ninguna.')]
+      if (!list.length) return [el('div', 'muted', tr('shots.empty'))]
       const grid = el('div', 'shots')
       for (const i of [...list].reverse()) {
         const img = el('img')
-        img.alt = img.title = 'Captura de ' + new Date(i.at).toLocaleTimeString('es-ES')
+        img.alt = img.title = tr('shots.at', { time: new Date(i.at).toLocaleTimeString(locale) })
         img.onclick = () => { for (const x of grid.children) x.classList.toggle('big', x === img && !img.classList.contains('big')) }
         urlOf(i.id).then(url => { img.src = url })
         grid.append(img)
@@ -179,18 +180,18 @@ const panels = {
     },
   },
   final: {
-    title: () => (shown(app)?.status === 'idle' ? 'Respuesta completa' : 'En vivo'),
+    title: () => (shown(app)?.status === 'idle' ? tr('nav.answer') : tr('answer.live')),
     data: () => { const s = shown(app); return [s?.id, s?.status, s?.status === 'idle' ? s.final?.text : s?.text] },
     draw() {
       const s = shown(app), text = s?.status === 'idle' ? s.final?.text || s.text : s?.text
-      const body = el('div', text ? 'words' : 'muted', text ? null : 'Todavía no ha escrito nada.')
+      const body = el('div', text ? 'words' : 'muted', text ? null : tr('answer.empty'))
       if (text) body.append(rich(text))
       return [body]
     },
     follow: () => shown(app)?.status !== 'idle',      // en vivo sigue el final; una respuesta acabada se abre por el principio
   },
   result: {
-    title: () => 'Listo · ' + APPS[appOfId(result.session)].name,
+    title: () => tr('answer.ready', { name: APPS[appOfId(result.session)].name }),
     data: () => {
       const s = sessions.get(result.session)
       return [result.queue, s.name, s.online, resultText(s)]
@@ -200,20 +201,20 @@ const panels = {
       const title = el('div', 'result-title', called(s))
       const body = el('div', 'words')
       if (text) body.append(rich(text))
-      else body.textContent = 'Tarea completada.'
+      else body.textContent = tr('answer.complete')
       const actions = el('div', 'result-actions')
-      const copyText = button('Copiar', 'link', async () => {
+      const copyText = button(tr('answer.copy'), 'link', async () => {
         try {
           await navigator.clipboard.writeText(text)
-          copyText.textContent = 'Copiado'
+          copyText.textContent = tr('answer.copied')
         } catch {
           getSelection().selectAllChildren(body)
           copyText.textContent = 'Ctrl + C'
         }
       })
       if (text) actions.append(copyText)
-      if (shell && APPS[appOf(s)].own) actions.append(button('Abrir app', 'link', () => showAgent(appOf(s))))
-      if (s.online && may(appOf(s), 'write')) actions.append(button('Responder', 'link', () => {
+      if (shell && APPS[appOf(s)].own) actions.append(button(tr('answer.open'), 'link', () => showAgent(appOf(s))))
+      if (s.online && may(appOf(s), 'write')) actions.append(button(tr('answer.reply'), 'link', () => {
         if (result?.session !== s.id || s.turn?.id !== result.turn || state.some(st => st.notices.some(needsReply))) return
         // Al contestar, la siguiente respuesta espera a que acabes de escribir.
         replying = kept = opened = true
@@ -227,26 +228,26 @@ const panels = {
     },
   },
   step: {
-    title: () => picked ? brief(picked.name, picked.input) : 'Detalle',
+    title: () => picked ? brief(picked.name, picked.input) : tr('task.detail'),
     data: () => picked ? [picked.id, picked.name, JSON.stringify(picked.input ?? {}), picked.end, picked.status] : [],
     draw() {
-      if (!picked) return [el('div', 'muted', 'Todavía no hay ningún paso.')]
+      if (!picked) return [el('div', 'muted', tr('task.empty'))]
       return [commandBox({ tool: picked.name, input: picked.input ?? {} })]
     },
   },
   add: {
-    title: () => 'Añadir',
+    title: () => tr('common.add'),
     data: () => [APPS.map((one, a) => [one.name, one.can, ofApp(a).some(s => s.online)]), connected(), plugin, gpt, pluginError, offers.map(offer => offer.data())],
     draw() {
       const [claude, chat] = APPS.map((_, a) => ofApp(a).some(s => s.online)), ok = plugin === 'ok'
       return [
         ...connected().filter(a => may(a, 'new')).map(newEntry),
         ...offers.flatMap(offer => offer.draw()),
-        item('Opciones', 'Capturas, movimiento, tamaño y reposo', false, () => openPanel('options')),
-        el('h3', '', 'Conexiones'),
-        entry(mark(ok && claude ? 'done' : ''), 'Claude', null, !ok ? (plugin === 'old' ? 'Hay que actualizar la conexión' : 'Sin conectar') : claude ? 'Conectado: sus sesiones aparecen solas' : 'Listo: abre una conversación nueva en Code'),
-        button(ok ? 'Desconectar Claude' : plugin === 'old' ? 'Actualizar la conexión' : 'Conectar Claude', ok ? 'wide quiet' : 'wide', () => connect(!ok)),
-        entry(mark(chat ? 'done' : ''), 'ChatGPT', null, chat ? 'Conectado: sus conversaciones aparecen solas' : gpt.hooks === 'none' ? 'No lo encuentro en este ordenador' : 'Listo: abre su ventana y escríbele algo'),
+        item(tr('options.title'), tr('options.hint'), false, () => openPanel('options')),
+        el('h3', '', tr('connection.title')),
+        entry(mark(ok && claude ? 'done' : ''), 'Claude', null, !ok ? (plugin === 'old' ? tr('empty.update') : tr('setup.off')) : claude ? tr('connection.claude') : tr('connection.code')),
+        button(ok ? tr('connection.disconnect') : plugin === 'old' ? tr('setup.update') : tr('setup.connect'), ok ? 'wide quiet' : 'wide', () => connect(!ok)),
+        entry(mark(chat ? 'done' : ''), 'ChatGPT', null, chat ? tr('connection.chat') : gpt.hooks === 'none' ? tr('setup.notFound') : tr('connection.start')),
         ...(gpt.hooks === 'none' ? [] : chatgptChoices()),
         ...(pluginError ? [el('p', 'hint error', pluginError)] : []),
       ]
@@ -254,9 +255,9 @@ const panels = {
   },
   // Para la página suelta: en la app, voz.js pone el suyo
   dictate: {
-    title: () => 'Dictado',
+    title: () => tr('voice.title'),
     data: () => 0,
-    draw: () => [el('div', '', 'Pulsa Windows + H con el cursor en el cuadro de texto.')],
+    draw: () => [el('div', '', tr('voice.windows'))],
   },
 }
 
@@ -275,22 +276,22 @@ function forget(id) {
 function chatgptChoices() {
   const { hooks, plan } = gpt, asks = hooks === 'ok' || hooks === 'review'
   const permits = {
-    ok: 'Los permisos de Codex se contestan aquí o en ChatGPT, donde prefieras.',
-    review: 'Para contestar aquí los permisos de Codex falta un clic tuyo: en ChatGPT, entra en Ajustes › Hooks y da por bueno el de Steerbar.',
-    old: 'El aviso que tiene ChatGPT es de antes y no llega hasta aquí. Ponlo otra vez para contestar sus permisos desde la tarjeta.',
-  }[hooks] ?? 'Los permisos de Codex se contestan en ChatGPT. Su chat normal no los pide.'
+    ok: tr('connection.both'),
+    review: tr('connection.hooks'),
+    old: tr('connection.old'),
+  }[hooks] ?? tr('connection.default')
   return [
     el('div', 'muted', permits),
-    button(!asks ? 'Contestar aquí sus permisos' : hooks === 'ok' ? 'Contestarlos solo en ChatGPT' : 'Mejor no: quitar el de Steerbar', asks ? 'wide quiet' : 'wide', () => connect(!asks, 'chatgpt')),
-    el('div', 'muted', plan ? 'Cuando haga un plan, saldrá aquí. Vale para las conversaciones que empieces desde ahora.' : 'ChatGPT no apunta su plan si no se lo activas en sus ajustes.'),
-    button(plan ? 'Dejar de apuntar su plan' : 'Activar su plan', 'wide quiet', () => connect(!plan, 'chatgpt-plan')),
+    button(!asks ? tr('connection.allow') : hooks === 'ok' ? tr('connection.chatOnly') : tr('connection.remove'), asks ? 'wide quiet' : 'wide', () => connect(!asks, 'chatgpt')),
+    el('div', 'muted', plan ? tr('connection.planOn') : tr('connection.planOff')),
+    button(plan ? tr('connection.disablePlan') : tr('connection.enablePlan'), 'wide quiet', () => connect(!plan, 'chatgpt-plan')),
   ]
 }
 
 async function connect(install, to = 'claude') {
-  const r = await api('/ui/plugin', { install, app: to })
+  const r = await api('/ui/plugin', { install, app: to, waiting: tr('connection.waiting') })
   if (r.ok) ({ plugin, chatgpt: gpt } = r)
-  pluginError = r.ok ? '' : 'No se ha podido: ' + r.reason
+  pluginError = r.ok ? '' : tr('connection.error', { reason: r.reason })
   refresh()
 }
 
@@ -317,7 +318,7 @@ function renderPanel() {
   if (!panel) return
   const p = panels[panel]
   $('heading').textContent = p.title()
-  once('panel', [app, panel, p.data()], () => {
+  once('panel', [app, panel, preferences.language, p.data()], () => {
     const bottom = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 20, was = scroll.scrollTop
     scroll.replaceChildren(...p.draw())
     scroll.scrollTop = p.follow?.() && bottom ? scroll.scrollHeight : was

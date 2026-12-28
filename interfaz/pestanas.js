@@ -172,7 +172,6 @@ function newTab(key) {
   look.append(...(key === 'ventana' ? [icon('bolt')] : []), el('span', 'name'), el('i'))
   cross.onclick = () => shut(key)
   cross.append(icon('close'))
-  cross.title = cross.ariaLabel = 'Quitar esta pestaña'
   tab.append(look, cross)
   return tab
 }
@@ -183,7 +182,7 @@ function drawTabs() {
   tab.hidden = !pending.length
   tab.classList.toggle('on', panel === 'approvals')
   tab.setAttribute('aria-expanded', String(panel === 'approvals'))
-  tab.title = tab.ariaLabel = 'Solicitudes pendientes · ' + pending.length
+  tab.title = tab.ariaLabel = tr('tabs.pending', { count: pending.length })
   tab.lastElementChild.textContent = pending.length > 9 ? '9+' : pending.length
   const prevTab = lastOnId ? strip.get(lastOnId) : null
   for (const [id, tab] of strip) if (!ids.has(id)) removeTab(id, tab)
@@ -194,7 +193,7 @@ function drawTabs() {
   $('tabs').style.setProperty('--wide', (pending.length ? Math.max(32, Math.min(wide, room)) : wide) + 'px')
   let next = $('tabs').firstElementChild
   for (const [key, s] of list) {
-    const id = app + key, on = key === now, title = s ? called(s) : 'Nueva', look = on || !s ? '' : alertOf(s)
+    const id = app + key, on = key === now, title = s ? called(s) : tr('tabs.new'), look = on || !s ? '' : alertOf(s)
     const fresh = !strip.has(id)
     if (fresh) strip.set(id, newTab(key))
     const tab = strip.get(id)
@@ -204,7 +203,8 @@ function drawTabs() {
     if (fresh && motion) tab.animate([{ transform: 'translateY(8px) scale(.7)' }, { transform: 'none' }], Move.spring(.35, .3))
     tab.classList.toggle('on', on)
     tab.classList.toggle('away', !s?.online)
-    tab.firstChild.title = on ? 'Cambiar de conversación' : s ? title + ' · ' + statusOf(s)[0] : title
+    tab.lastElementChild.title = tab.lastElementChild.ariaLabel = tr('tabs.remove')
+    tab.firstChild.title = on ? tr('tabs.switch') : s ? title + ' · ' + statusOf(s)[0] : title
     once('tab' + id, [title, look], () => {
       tab.querySelector('.name').textContent = title
       tab.querySelector('.look>i').className = look && 'mark ' + look
@@ -219,14 +219,14 @@ function drawTabs() {
   }
   lastOnId = active
   $('others').hidden = !rest.length
-  $('others').title = $('others').ariaLabel = rest.length === 1 ? 'Otra conversación' : 'Otras ' + rest.length + ' conversaciones'
+  $('others').title = $('others').ariaLabel = tr('tabs.others', { count: rest.length })
   const hidden = loudest(rest)
   $('others').lastElementChild.className = hidden && 'mark ' + hidden
   APPS.forEach(({ name }, a) => {
     const look = a === app ? '' : state[a].notices.some(n => n.separate) ? 'wait' : loudest(ofApp(a)), b = buttonOf(a)
     b.classList.toggle('on', a === app)
     b.ariaPressed = String(a === app)
-    b.title = b.ariaLabel = name + ({ wait: ': te espera', done: ': ha terminado', busy: ': trabajando' }[look] ?? '')
+    b.title = b.ariaLabel = look ? tr('tabs.' + look, { name }) : name
     b.lastElementChild.className = look && 'mark ' + look
   })
   drawFace()

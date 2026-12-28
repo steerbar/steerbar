@@ -257,4 +257,4 @@ node plugins/montar.mjs              los compila y los deja en plugins/listos
 node plugins/montar.mjs --instalar   y además los pone en el Steerbar de este ordenador
 ```
 
-Las pruebas: `cargo test` en esta carpeta y, en `pruebas`, `node repartir.mjs plugin`.
+Las pruebas: `cargo test` en esta carpeta.

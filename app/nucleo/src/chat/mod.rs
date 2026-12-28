@@ -367,8 +367,10 @@ impl Talk {
             }
             self.steps.extend(doing.map(|text| Step { text: text.to_owned(), at: now, end: 0 }));
         }
-        // Puede quedar más arriba de lo que se ve
-        page.plan = page.plan.or_else(|| self.page.plan.take());
+        // Puede quedar más arriba de lo que se ve. En una sesión de Code va debajo de todo: si ha acabado
+        // y no está, es que ya no hay
+        let kept = self.page.plan.take().filter(|_| self.busy() || !page.local);
+        page.plan = page.plan.or(kept);
         self.page = page;
     }
 
@@ -441,6 +443,7 @@ impl Talk {
             "name": self.page.title,
             "title": self.page.title,
             "model": self.page.model,
+            "local": self.page.local,
             "status": if busy { "busy" } else { "idle" },
             "waitingFor": "",
             "turn": turn.map(|t| json!({ "id": t.id, "at": t.at, "end": t.end, "reason": if t.end > 0 { "answer" } else { "" } })),
@@ -539,6 +542,22 @@ mod tests {
         // Pedirle que lo repita también es un turno
         talk.see(page("Un faro", &["hola", "un cuento"], &["Érase"], true), 6000);
         assert_eq!((talk.count, talk.busy()), (2, true));
+    }
+
+    #[test]
+    fn el_plan_de_una_sesion_de_code_acaba_con_ella() {
+        let plan = Some((vec![page::Task { text: "Probar".into(), status: "in_progress" }], 0));
+        let see = |talk: &mut Talk, busy, plan, local, at| {
+            talk.see(Page { plan, local, doing: "Pasar las pruebas".into(), ..page("Salto", &["sube"], &["Voy"], busy) }, at);
+            talk.state()["tasks"].as_array().unwrap().len()
+        };
+        for (local, left) in [(true, 0), (false, 1)] {
+            let mut talk = Talk::new(&CLAUDE, &page("Salto", &["sube"], &[], false));
+            assert_eq!(see(&mut talk, true, plan.clone(), local, 1000), 1);
+            assert_eq!(see(&mut talk, true, None, local, 2000), 1, "si subes a leer algo, deja de verse, pero sigue");
+            see(&mut talk, false, None, local, 3000);
+            assert_eq!((see(&mut talk, false, None, local, 4000), talk.busy()), (left, false), "local: {local}");
+        }
     }
 
     #[test]

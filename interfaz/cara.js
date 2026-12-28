@@ -1,5 +1,5 @@
 'use strict'
-/* Steerbar · mismas cápsulas y curvas que en diseno/expresiones.html.
+/* Steerbar · la cara. Una prueba compara sus cápsulas y sus curvas con las del editor de expresiones.
    Calculamos una vez las poses de cada gesto para animar la cara sin
    medir la tarjeta en cada fotograma. */
 const FaceMotion = (() => {

@@ -9,7 +9,7 @@ Trae lo justo. Otros agentes, apariencias y más cosas se añaden con [plugins](
 1. Descarga [Steerbar-instalador.exe](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-instalador.exe) y ábrelo. Se instala solo para ti y no pide permisos de administrador. Windows avisará de que no reconoce el programa, porque su firma es de pago y todavía no la tiene: pulsa **Más información** y **Ejecutar de todas formas**.
 2. Al abrirla salen los **Primeros pasos**: conectar Claude, ChatGPT, cómo se ve y cómo la usas. Puedes saltarlos y repetirlos cuando quieras desde **Opciones**. Después, Steerbar se recoge en una cara flotante: pasa el ratón por ella para abrirla.
 3. Pulsa **Conectar Claude**. Esto copia un plugin en `.claude\skills\steerbar`, dentro de tu carpeta de usuario. No cambia nada más.
-4. Abre una conversación nueva en la pestaña **Code** de Claude. Aparecerá sola en Steerbar. Las que ya estaban abiertas no se conectan hasta que las cierres y las vuelvas a abrir. Solo pasa esta primera vez: cuando Steerbar se actualiza, siguen como si nada.
+4. Abre una conversación nueva en la pestaña **Code** de Claude. Aparecerá sola en Steerbar. De las que ya estaban abiertas verás qué hacen y su plan mientras las tengas en la ventana de Claude. Para contestar aquí también sus permisos, cierra Claude del todo, desde su icono junto al reloj, y vuelve a abrirlo. Solo pasa esta primera vez: cuando Steerbar se actualiza, siguen como si nada.
 5. El chat normal de **ChatGPT**, como Instant, y el de **Claude** salen en su pestaña cuando abres su ventana. Las conversaciones de Codex que corren en tu ordenador salen solas. Para contestar aquí los permisos de Codex, pulsa **＋** y **Contestar aquí sus permisos**. Después, en los ajustes de ChatGPT, entra en **Hooks** y da por bueno el de Steerbar: hasta entonces, ChatGPT te los pide él.
 
 ## Usarlo
@@ -51,6 +51,7 @@ Trae lo justo. Otros agentes, apariencias y más cosas se añaden con [plugins](
 - **Pestañas a tu manera:** clic derecho en una para cambiarle el nombre, fijarla o incluirla en tu selección. Clic derecho en el icono de un agente para filtrar; en Claude puedes quedarte con un proyecto. **Todas** recupera la vista de antes.
 - **Clara u oscura:** en **＋ › Apariencia**. Los plugins pueden traer más.
 - **Opciones:** clic derecho en la cara, o en **＋**. Las animaciones se quedan quietas si Windows tiene puesto el movimiento reducido.
+- **Idioma.** En **Primeros pasos** o **Opciones**, elige **Automático**, **Español** o **English**. Automático usa el primer idioma de Windows que tenga traducción. Si ninguno está disponible, usa inglés. La elección se guarda en este equipo y se aplica al momento.
 - **Tus capturas de pantalla:** Steerbar no sale en ninguna. Si quieres que salga en las tuyas, marca **Que salga en mis capturas de pantalla** en el menú del icono junto al reloj. En las que hace un agente no sale nunca.
 - **Salir:** botón derecho en ese mismo icono, y **Salir**.
 
@@ -105,7 +106,7 @@ Hay tres hechos por Steerbar. Van aparte, en [Steerbar-plugins.zip](https://gith
 
 ## Límites conocidos
 
-- Solo habla español. Las ventanas de Claude y de ChatGPT las entiende en español y en inglés.
+- La tarjeta y el menú junto al reloj están en español e inglés. Cambiar el idioma de Steerbar conserva los mensajes, las órdenes, los nombres y los textos de los plugins tal como llegan. Las ventanas de Claude y de ChatGPT se han probado en español y en inglés.
 - De Claude no ve Cowork. De los proyectos y la nube, solo lo que haya abierto en su ventana.
 - Del chat normal de ChatGPT no ve las imágenes, y sus tokens son una estimación.
 - A Hermes y a Pi todavía no se les escribe desde aquí.
@@ -138,8 +139,8 @@ El nombre Steerbar, la cara y el logo no van en ninguna de las dos: una versión
 - `plugin/`: el plugin que va dentro de Claude Code (JavaScript).
 - `app/nucleo/`: recibe los datos, abre los plugins y lo sirve todo a la interfaz (Rust). `cargo run -p steerbar-nucleo` lo abre sin ventana, para verlo en un navegador.
 - `app/ventana/`: la ventana de Windows (Rust y Tauri).
-- `interfaz/`: la tarjeta. `index.html` abierto suelto trae un botón por cada estado, con datos de mentira. Cómo se ve está en `tarjeta.css` y en `skins.css`, y cómo se mueve, en `movimiento.js`.
+- `app/idiomas/`: las traducciones. Para añadir un idioma, parte de `en.json` y sigue la guía de esa carpeta.
+- `interfaz/`: la tarjeta. Cómo se ve está en `tarjeta.css` y en `skins.css`, y cómo se mueve, en `movimiento.js`.
 - `plugins/`: los que vienen con Steerbar, los de ejemplo y las piezas para hacer otros.
-- `pruebas/`: usan Claude Code y Codex de verdad con modelos simulados, así que no gastan tokens. Se pasan con `npm test`. La del dictado necesita el motor y el modelo: su carpeta se dice con `STEERBAR_VOZ`.
 
-Para compilar en Windows hace falta Rust: dentro de `app`, `cargo build --release --locked -p steerbar`. `app/firmar.mjs` firma una versión para que se instale sola.
+Para compilar en Windows hacen falta Rust y las herramientas de C++ de Microsoft: dentro de `app`, `cargo build --release --locked -p steerbar`.

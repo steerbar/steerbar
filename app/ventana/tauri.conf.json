@@ -12,6 +12,6 @@
     "homepage": "https://steer.bar",
     "copyright": "Steerbar, GPL-3.0",
     "icon": ["icons/icon.png", "icons/icon.ico"],
-    "windows": { "nsis": { "installMode": "currentUser", "languages": ["Spanish", "English"], "installerIcon": "icons/icon.ico", "installerHooks": "instalador.nsh" } }
+    "windows": { "nsis": { "installMode": "currentUser", "languages": ["Spanish", "English"], "installerIcon": "icons/icon.ico", "uninstallerIcon": "icons/icon.ico", "installerHooks": "instalador.nsh" } }
   }
 }

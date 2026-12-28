@@ -17,7 +17,7 @@ let fixedPosition = false
 function showPin(fixed) {
   fixedPosition = fixed
   pinPosition.setAttribute('aria-pressed',String(fixed))
-  pinPosition.title = fixed ? 'Liberar posición' : 'Fijar posición'
+  pinPosition.title = pinPosition.ariaLabel = fixed ? tr('nav.unpin') : tr('nav.pin')
   core.style.cursor = ''
 }
 
@@ -28,7 +28,7 @@ pinPosition.addEventListener('click', async () => {
   pinPosition.disabled = true
   const r = await api('/ui/shell', {action:'fix-position', fixed})
   if (r.ok && r.fixed === fixed) showPin(fixed)
-  else pinPosition.title = r.reason || 'No se ha podido guardar la posición fija.'
+  else pinPosition.title = r.reason || tr('error.pin')
   pinPosition.disabled = false
 })
 

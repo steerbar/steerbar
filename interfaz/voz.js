@@ -150,28 +150,28 @@ const megas = bytes => number.format(Math.round(bytes / 1e6))
 
 const say = (sign, title, note) => entry(sign, title, null, note)
 panels.dictate = {
-  title: () => 'Dictado',
+  title: () => tr('voice.title'),
   data: () => [talk.state, talk.done, talk.unpacking, talk.error, talk.key, talk.taken],
   draw() {
-    const rows = talk.error ? [el('p', 'hint error', talk.error)] : []
+    const rows = talk.error ? [el('p', 'hint error', explain(talk.error))] : []
     if (talk.state === 'installing') {
       const meter = el('div', 'meter'), track = el('div', 'track'), fill = el('i')
       fill.style.width = talk.done * 100 + '%'
       track.append(fill)
-      meter.append(el('div', '', talk.unpacking ? 'Preparándolo…' : `Descargando: ${megas(talk.done * talk.size)} de ${megas(talk.size)} MB`), track)
-      rows.push(meter, el('p', 'hint', 'Si lo paras, luego sigue por donde iba.'), button('Parar', 'wide quiet', () => voice('pause')))
+      meter.append(el('div', '', talk.unpacking ? tr('voice.preparing') : tr('voice.downloading', { done: megas(talk.done * talk.size), total: megas(talk.size) })), track)
+      rows.push(meter, el('p', 'hint', tr('voice.resume')), button(tr('voice.pause'), 'wide quiet', () => voice('pause')))
     } else if (talk.state === 'missing') {
       rows.push(
-        el('p', 'hint', `Entiende español y va sin internet. Son ${megas(talk.size)} MB, de GitHub, y ocupa unos 700.`),
-        button('Descargar el dictado', 'wide', () => voice('install')),
-        button('Usar el de Windows', 'wide quiet', () => { input.focus(); window_('dictate') }))
+        el('p', 'hint', tr('voice.info', { size: megas(talk.size) })),
+        button(tr('voice.download'), 'wide', () => voice('install')),
+        button(tr('voice.useWindows'), 'wide quiet', () => { input.focus(); window_('dictate') }))
     } else {
-      if (talk.key) rows.push(say(mark('busy'), 'Mantén ' + talk.key + ' y habla', 'Suéltala para terminar. Un toque lo manda'))
-      else if (talk.taken) rows.push(say(null, 'No hay tecla para hablar', talk.taken))
+      if (talk.key) rows.push(say(mark('busy'), tr('voice.hold', { key: talk.key }), tr('voice.release')))
+      else if (talk.taken) rows.push(say(null, tr('voice.noKey'), talk.taken))
       rows.push(
-        say(icon('mic'), (talk.key ? 'O pulsa' : 'Pulsa') + ' el micrófono', 'Termina solo cuando te callas'),
-        button('Quitar el dictado', 'wide quiet', () => voice('remove')),
-        el('p', 'hint', 'Voz: Parakeet TDT 0.6B v3, de NVIDIA (CC BY 4.0), con sherpa-onnx (Apache 2.0).'))
+        say(icon('mic'), talk.key ? tr('voice.orMic') : tr('voice.mic'), tr('voice.silence')),
+        button(tr('voice.remove'), 'wide quiet', () => voice('remove')),
+        el('p', 'hint', tr('voice.credit')))
     }
     return rows
   },
@@ -182,6 +182,6 @@ offers.push({
   data: () => talk.state,
   draw() {
     const ready = talk.state === 'ready' || talk.state === 'listening'
-    return [entry(mark(ready ? 'done' : ''), 'Dictado', null, ready ? 'Listo: háblale sin salir de lo que haces' : talk.state === 'installing' ? 'Descargándose' : 'Sin descargar. Pulsa para ver qué es', () => openPanel('dictate'))]
+    return [entry(mark(ready ? 'done' : ''), tr('voice.title'), null, ready ? tr('voice.ready') : talk.state === 'installing' ? tr('voice.busy') : tr('voice.missing'), () => openPanel('dictate'))]
   },
 })

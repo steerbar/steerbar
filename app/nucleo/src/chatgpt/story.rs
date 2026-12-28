@@ -649,14 +649,14 @@ fn full_name(p: &Value) -> String {
     }
 }
 
+/// Un parche puede tocar varios archivos: va el primero y cuántos más. La tarjeta lo dice en su idioma.
 fn edit(files: Vec<(String, bool)>) -> (&'static str, Value) {
     let new = !files.is_empty() && files.iter().all(|(_, new)| *new);
-    let path = match &files[..] {
-        [] => "archivos".to_owned(),
-        [(path, _)] => path.clone(),
-        [(path, _), rest @ ..] => format!("{path} y {} más", rest.len()),
-    };
-    (if new { "Write" } else { "Edit" }, json!({ "file_path": path }))
+    let mut input = json!({ "file_path": files.first().map_or("", |(path, _)| path) });
+    if files.len() > 1 {
+        input["more"] = (files.len() - 1).into();
+    }
+    (if new { "Write" } else { "Edit" }, input)
 }
 
 /// De lo que recibe una herramienta solo viaja lo que sirve para decir qué está haciendo
@@ -780,7 +780,8 @@ mod tests {
             program(1, "k1", "await tools.apply_patch('*** Begin Patch\\n*** Update File: a.rs\\n*** Add File: b.rs\\n*** End Patch')"),
             event(2, "turn_aborted", json!({ "reason": "interrupted" })),
         ]);
-        assert_eq!(tools(&one), [("Edit".into(), "a.rs y 1 más".into(), "stopped")]);
+        assert_eq!(tools(&one), [("Edit".into(), "a.rs".into(), "stopped")]);
+        assert_eq!(one.tools[0].input["more"], 1);
         assert!(one.stopped() && !one.busy());
         assert_eq!(one.state(&[])["final"], Value::Null);
     }

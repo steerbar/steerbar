@@ -32,14 +32,14 @@
     <div class="tabs" id="tabs" data-m>
       <button type="button" id="approvals" aria-controls="detail" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 20 6v5c0 5-3.1 8.3-8 10.4C7.1 19.3 4 16 4 11V6Z"/><path d="M12 8v4.5M12 16v.2"/></svg><span></span></button>
       <button type="button" id="others" hidden><svg><use href="#i-down"/></svg><i></i></button>
-      <button type="button" id="add" title="Añadir" aria-label="Añadir"><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
+      <button type="button" id="add" data-label="common.add"><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
     </div>
 
     <section class="core" id="core">
       <i class="halo"></i>
       <div class="paper"><i></i><i></i><i></i></div>
       <header class="head" id="head" data-m><button type="button" class="project" id="project"></button><span class="count" id="count"></span></header>
-      <button type="button" id="pin-position" aria-label="Fijar posición" aria-pressed="false" title="Fijar posición">
+      <button type="button" id="pin-position" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v2l-1.6 1.4.8 5L19 14v1H5v-1l2.8-2.6.8-5L7 5Z"/><path d="M12 15v6"/></svg>
       </button>
       <div class="block" id="msg" data-m aria-live="polite" hidden></div>
@@ -52,7 +52,7 @@
         <div class="facts"><time id="time"></time><span class="spent" id="spent" role="img"><span class="num" aria-hidden="true"></span> % <span class="of" aria-hidden="true"></span></span></div>
       </footer>
       <i class="light"></i>
-      <nav class="rail" id="rail" aria-label="Aplicaciones y paneles">
+      <nav class="rail" id="rail" data-aria="nav.rail">
         <button type="button" id="face" aria-label="Steerbar" aria-controls="apps" aria-expanded="false">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="1" y="1" width="22" height="22" rx="6" fill="white" stroke="none"/>
@@ -63,30 +63,30 @@
             </g>
           </svg>
         </button>
-        <button id="quick" type="button" title="Crear una sesión" aria-label="Crear una sesión" hidden><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
+        <button id="quick" type="button" data-label="nav.create" hidden><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
         <div class="apps" id="apps">
           <button type="button" id="claude"><svg><use href="#i-claude"/></svg><i></i></button>
           <button type="button" id="chatgpt"><svg><use href="#i-chatgpt"/></svg><i></i></button>
         </div>
         <div class="context" id="context">
           <button type="button" id="usage" aria-controls="context-menu" aria-expanded="false"><svg viewBox="0 0 24 24"><circle class="track-ring" cx="12" cy="12" r="9"/><circle class="arc" id="arc" cx="12" cy="12" r="9" pathLength="100" transform="rotate(-90 12 12)"/></svg><span class="num" aria-hidden="true"></span></button>
-          <div id="context-menu" role="group" aria-label="Actividad de la sesión" hidden>
-            <button type="button" id="agents"><span class="dots"></span>Subagentes<span class="num" aria-hidden="true"></span></button>
-            <button type="button" id="final"><svg><use href="#i-page"/></svg>Respuesta completa</button>
+          <div id="context-menu" role="group" data-aria="nav.activity" hidden>
+            <button type="button" id="agents"><span class="dots"></span><span data-text="nav.agents"></span><span class="num" aria-hidden="true"></span></button>
+            <button type="button" id="final"><svg><use href="#i-page"/></svg><span data-text="nav.answer"></span></button>
           </div>
         </div>
-        <button type="button" id="hide" title="Ocultar" aria-label="Ocultar"><svg><use href="#i-close"/></svg></button>
+        <button type="button" id="hide" data-label="common.hide"><svg><use href="#i-close"/></svg></button>
       </nav>
     </section>
 
     <div class="lower" id="lower" data-m>
-      <button type="button" id="shots" title="Capturas · Clic derecho para recortar una zona" aria-label="Capturas"><svg viewBox="0 0 24 24"><rect class="frame" x="3" y="5" width="18" height="14" rx="3"/><circle class="sun" cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2 4-4 4.5 4"/></svg><span class="pile"></span><span class="num" aria-hidden="true" hidden></span></button>
-      <button type="button" id="dictate" title="Dictar" aria-label="Dictar"><svg viewBox="0 0 24 24"><rect class="capsule" x="9" y="2" width="6" height="13" rx="3"/><path class="waves" d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg></button>
-      <form class="chat" id="chat"><textarea id="input" rows="1" autocomplete="off" aria-label="Escribe al agente"></textarea><button title="Enviar" aria-label="Enviar"><svg><use href="#i-send"/></svg></button></form>
+      <button type="button" id="shots" data-title="nav.crop" data-aria="nav.shots"><svg viewBox="0 0 24 24"><rect class="frame" x="3" y="5" width="18" height="14" rx="3"/><circle class="sun" cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2 4-4 4.5 4"/></svg><span class="pile"></span><span class="num" aria-hidden="true" hidden></span></button>
+      <button type="button" id="dictate" data-label="nav.dictate"><svg viewBox="0 0 24 24"><rect class="capsule" x="9" y="2" width="6" height="13" rx="3"/><path class="waves" d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg></button>
+      <form class="chat" id="chat"><textarea id="input" rows="1" autocomplete="off" data-aria="nav.input"></textarea><button data-label="common.send"><svg><use href="#i-send"/></svg></button></form>
     </div>
 
     <section class="detail" id="detail" data-m hidden>
-      <header><h2 id="heading"></h2><button type="button" id="close" title="Cerrar" aria-label="Cerrar"><svg><use href="#i-close"/></svg></button></header>
+      <header><h2 id="heading"></h2><button type="button" id="close" data-label="common.close"><svg><use href="#i-close"/></svg></button></header>
       <div class="scroll" id="scroll"></div>
     </section>
 
@@ -101,6 +101,8 @@
 <template id="t-sent"><div class="sent"><div class="bubble"><span></span><svg viewBox="0 0 16 16"><path class="stroke s-ok" pathLength="100" d="M3 8.6l3.2 3.2 6.6-7.4"/></svg></div><p class="hint"></p></div></template>
 <template id="t-done"><div class="finish"><svg class="seal" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><path class="stroke s-ok" pathLength="100" d="M12.6 20.8l5.1 5.1 9.8-11"/><path class="stroke s-bad" pathLength="100" d="M14 14l12 12M26 14L14 26"/></svg><div class="tell"></div></div></template>
 
+<script src="catalogos.js"></script>
+<script src="idiomas.js"></script>
 <script src="text.js"></script>
 <script src="names.js"></script>
 <script src="pace.js"></script>
@@ -125,7 +127,5 @@
 <script src="partida.js"></script>
 <script src="voz.js"></script>
 <script src="plugins.js"></script>
-<script src="demo-datos.js"></script>
-<script src="demo.js"></script>
 </body>
 </html>

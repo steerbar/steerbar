@@ -1,11 +1,11 @@
 'use strict'
 /* Steerbar · lo que elige la persona
    Se guarda en este ordenador. Los títulos originales de los agentes se conservan. */
-const views = ['Todas','Solo fijadas','Fijadas y activas','Selección manual']
+const views = () => [tr('session.all'),tr('session.pins'),tr('session.active'),tr('session.manual')]
 const defaultView = () => ({ mode: 0, project: '', favorites: [], selected: [] })
 /* `views` va por el nombre del agente, para que cada uno conserve la suya aunque cambie de puesto */
 /* `welcomed` es falso mientras no se terminen los primeros pasos */
-const preferences = { aliases: new Map(), views: {}, width: 330, idle: 5, welcomed: true }
+const preferences = { aliases: new Map(), views: {}, width: 330, idle: 5, welcomed: true, language: 'auto' }
 let devices = null, settingsLoaded = false, writingSettings = Promise.resolve(), settingError = ''
 const sessionRef = s => JSON.stringify([APPS[appOf(s)].id, s.id])
 const viewOf = a => preferences.views[APPS[a].id] ??= defaultView()
@@ -40,8 +40,11 @@ function saveView() {
 async function restoreView() {
   if (!shell || settingsLoaded) return
   const r = await api('/ui/shell', { action: 'preferences' })
-  if (!r.ok) { settingError = r.reason; return }
+  if (!r.ok) { settingError = r.reason; applyLanguage('auto'); refresh(); return }
   const v = r.value
+  systemLanguage = r.systemLanguage ?? browserLanguage()
+  preferences.language = validLanguage(v?.language)
+  applyLanguage(preferences.language)
   if (v && typeof v === 'object') {
     if (Array.isArray(v.aliases)) preferences.aliases = new Map(v.aliases.filter(x => Array.isArray(x) && x.length === 2 && x.every(y => typeof y === 'string')))
     // Hasta la 0.9 eran dos en una lista: la de Claude y la de ChatGPT
@@ -49,7 +52,7 @@ async function restoreView() {
     for (const [id, stored] of Object.entries(saved ?? {})) {
       if (!stored || typeof stored !== 'object') continue
       const view = preferences.views[id] = defaultView()
-      if (Number.isInteger(stored.mode) && views[stored.mode]) view.mode = stored.mode
+      if (Number.isInteger(stored.mode) && views()[stored.mode]) view.mode = stored.mode
       if (hasProjects(id) && typeof stored.project === 'string') view.project = stored.project
       for (const key of ['favorites','selected']) if (Array.isArray(stored[key])) view[key] = stored[key].filter(x => typeof x === 'string')
     }
@@ -99,12 +102,12 @@ function editSession(s) {
 
 function localPanel() {
   const s = sessions.get(editingSession)
-  if (!s) return [el('p', 'muted', 'Esta sesión se ha cerrado.')]
+  if (!s) return [el('p', 'muted', tr('session.closed'))]
   const view = viewOf(appOf(s)), id = sessionRef(s)
   const field = el('input', 'alias')
   field.type = 'text'
   field.autocomplete = 'off'
-  field.ariaLabel = 'Nombre en Steerbar'
+  field.ariaLabel = tr('session.alias')
   field.maxLength = 100
   field.value = preferences.aliases.get(id) || ''
   field.placeholder = originalName(s)
@@ -120,7 +123,7 @@ function localPanel() {
   }
   field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); apply() } }
   const tools = el('div', 'session-tools')
-  tools.append(button('Guardar', 'link', apply), button('Restaurar original', 'link', () => { field.value = ''; apply() }))
+  tools.append(button(tr('session.save'), 'link', apply), button(tr('session.reset'), 'link', () => { field.value = ''; apply() }))
   const toggle = (list, yes, no) => {
     const b = button(list.includes(id) ? yes : no, 'pref-row', () => {
       toggleIn(list, id)
@@ -131,26 +134,26 @@ function localPanel() {
     b.ariaPressed = String(list.includes(id))
     return b
   }
-  return [el('div', 'muted', 'Solo en Steerbar · ' + originalName(s)), field, tools,
-    toggle(view.favorites, '★ Quitar de fijadas', '☆ Fijar en Steerbar'),
-    toggle(view.selected, 'Quitar de selección manual', 'Añadir a selección manual')]
+  return [el('div', 'muted', tr('session.local', { name: originalName(s) })), field, tools,
+    toggle(view.favorites, tr('session.unpin'), tr('session.pin')),
+    toggle(view.selected, tr('session.remove'), tr('session.include'))]
 }
 
 function filtersPanel() {
   const view = viewOf(app), { id, name } = APPS[app]
-  const projects = hasProjects(id) ? [...new Set(ofApp(app).filter(s => s.online).map(projectName).filter(Boolean))].sort((a,b) => a.localeCompare(b)) : []
+  const projects = hasProjects(id) ? [...new Set(ofApp(app).filter(s => s.online).map(projectName).filter(Boolean))].sort((a,b) => a.localeCompare(b, locale)) : []
   return [
-    ...views.map((label, mode) => item(label, '', view.mode === mode && !view.project, () => chooseView(mode))),
-    el('div', 'muted', 'Los favoritos son locales. Los permisos y las preguntas siempre aparecen.'),
-    ...(projects.length ? [el('h3', '', 'Proyectos de ' + name), ...projects.map(project => item(project, 'Ver hilos', view.project === project, () => chooseView(0, project)))] : [])
+    ...views().map((label, mode) => item(label, '', view.mode === mode && !view.project, () => chooseView(mode))),
+    el('div', 'muted', tr('session.hint')),
+    ...(projects.length ? [el('h3', '', tr('session.projects', { name })), ...projects.map(project => item(project, tr('session.threads'), view.project === project, () => chooseView(0, project)))] : [])
   ]
 }
 
 function viewTools() {
   const tools = el('div', 'session-tools')
   const s = shown(app), view = viewOf(app)
-  tools.append(button(view.project || views[view.mode], 'link', () => openPanel('filters')))
-  if (s) tools.append(button('Título y favoritos', 'link', () => editSession(s)))
+  tools.append(button(view.project || views()[view.mode], 'link', () => openPanel('filters')))
+  if (s) tools.append(button(tr('session.title'), 'link', () => editSession(s)))
   return [tools]
 }
 
@@ -176,15 +179,15 @@ function optionToggles() {
     return b
   }
   return [
-    toggle('captured', 'Salir en mis capturas de pantalla'),
-    toggle('gesture', 'Mover con Mayús + botón derecho'),
-    toggle('updates', 'Buscar versiones nuevas' + (desktopOptions.version ? ' · tienes la ' + desktopOptions.version : '')),
+    toggle('captured', tr('options.capture')),
+    toggle('gesture', tr('options.move')),
+    toggle('updates', desktopOptions.version ? tr('options.current', { version: desktopOptions.version }) : tr('options.updates')),
   ]
 }
 
 function sizeChoices() {
   const size = el('div', 'session-tools')
-  for (const [label, width] of [['Compacto',294], ['Normal',330], ['Amplio',400]]) {
+  for (const [label, width] of [[tr('options.small'),294], [tr('options.normal'),330], [tr('options.wide'),400]]) {
     const b = button(label, 'link', () => { resizeCard(width, true); saveView() })
     b.ariaPressed = String(preferences.width === width)
     size.append(b)
@@ -196,7 +199,7 @@ function sizeChoices() {
 function restChoices() {
   const clock = el('div', 'session-tools')
   for (const minutes of [0,1,5,10,15]) {
-    const b = button(minutes ? minutes + ' min' : 'Nunca', 'link', () => {
+    const b = button(minutes ? tr('time.minutes', { minutes }) : tr('options.never'), 'link', () => {
       preferences.idle = minutes
       lastActivity = Date.now()
       saveView()
@@ -207,15 +210,36 @@ function restChoices() {
   return clock
 }
 
+function languageChoices() {
+  const box = el('div', 'session-tools languages')
+  box.setAttribute('role', 'group')
+  box.ariaLabel = tr('language.title')
+  const labels = [['auto', tr('language.auto')], ...Object.entries(catalogs).map(([id, c]) => [id, c.name])]
+  for (const [id, label] of labels) {
+    const b = button(label, 'link', () => {
+      if (preferences.language === id && locale === (id === 'auto' ? systemLanguage : id)) return
+      preferences.language = id
+      applyLanguage(id)
+      saveView()
+    })
+    b.ariaPressed = String(id === preferences.language)
+    b.dataset.language = id
+    if (id !== 'auto') b.lang = id
+    box.append(b)
+  }
+  return [el('h3', '', tr('language.title')), box]
+}
+
 function optionsPanel() {
   return [
+    ...languageChoices(),
     ...optionToggles(),
-    el('h3', '', 'Ancho · ' + preferences.width + ' px'), sizeChoices(),
-    el('div', 'muted', fixedPosition ? 'Libera la chincheta para mover la tarjeta o arrastrar sus esquinas.' : 'También puedes arrastrar las esquinas de la tarjeta.'),
-    el('h3', '', 'Ready to Create'), restChoices(),
-    el('div', 'muted', 'Muestra un acceso rápido para crear cuando las sesiones estén en reposo.'),
-    item('Apariencia', skinName(), false, () => openPanel('skins')),
-    item('Primeros pasos', 'Conexiones y ajustes, uno a uno', false, startSetup),
+    el('h3', '', tr('options.width', { width: preferences.width })), sizeChoices(),
+    el('div', 'muted', fixedPosition ? tr('options.fixed') : tr('options.resize')),
+    el('h3', '', tr('options.idle')), restChoices(),
+    el('div', 'muted', tr('options.shortcut')),
+    item(tr('options.theme'), skinName(), false, () => openPanel('skins')),
+    item(tr('options.setup'), tr('options.guide'), false, startSetup),
     ...(settingError ? [el('p', 'error', settingError)] : [])
   ]
 }

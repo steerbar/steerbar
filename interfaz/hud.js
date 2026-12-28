@@ -66,7 +66,7 @@ async function showAgent(a) {
   }
 }
 let agentMessage = '', appClick = 0
-panels.agentError = { title: () => 'Abrir aplicación', data: () => agentMessage, draw: () => [el('p', 'hint', agentMessage)] }
+panels.agentError = { title: () => tr('app.open'), data: () => agentMessage, draw: () => [el('p', 'hint', agentMessage)] }
 /* El botón de un agente: un clic lo elige y, si ya lo estabas viendo, abre sus conversaciones. Dos
    traen su ventana, si la tiene; por eso entonces el primero espera a ver si llega otro. */
 function wire(a) {
@@ -99,18 +99,18 @@ $('usage').onclick = () => openPanel('usage')
 $('shots').onclick = () => openPanel('shots')
 let crop = null, cropId = 0, cropProvider = null
 panels.cropped = {
-  title: () => crop?.error ? 'Recorte' : 'Copiado al portapapeles',
+  title: () => crop?.error ? tr('crop.title') : tr('crop.copied'),
   data: () => cropId,
   draw() {
-    if (crop.error) return [el('p', 'error', crop.error)]
+    if (crop.error) return [el('p', 'error', explain(crop.error))]
     const { w, h, width, height, pixels } = crop
-    const note = el('p', 'hint', width + ' × ' + height + ' px · Elige la conversación y pega con Ctrl + V.')
+    const note = el('p', 'hint', tr('crop.paste', { width: String(width), height: String(height) }))
     if (Number.isFinite(crop.readyMs) && Number.isFinite(crop.copyMs)) {
-      note.title = 'Preparar el selector en Windows · ' + crop.readyMs + ' ms\nDesde soltar hasta copiar · ' + crop.copyMs + ' ms'
+      note.title = tr('crop.duration', { ready: crop.readyMs, copy: crop.copyMs })
     }
     const actions = [note]
     const a = crop.provider
-    if (shell && APPS[a]?.own) actions.push(button('Abrir ' + APPS[a].name + ' para pegar', 'link', () => showAgent(a)))
+    if (shell && APPS[a]?.own) actions.push(button(tr('crop.open', { app: APPS[a].name }), 'link', () => showAgent(a)))
     if (!pixels?.length) return actions
     const canvas = el('canvas', 'crop-preview')
     canvas.title = note.title
@@ -178,7 +178,7 @@ stage.addEventListener('keydown', e => { if (e.key === 'Escape' && panel && e.ta
 
 stage.addEventListener('keydown', () => { lastActivity = Date.now() })
 stage.addEventListener('pointerdown', () => { lastActivity = Date.now() })
-setInterval(() => updateRest(), 10000)
+setInterval(() => { updateRest(); explainUnlinked(app, shown(app)) }, 10000)
 setInterval(() => { if (shell && !document.hidden) detectApps() }, 60000)
 /* Cuando ya están todos los archivos: la primera foto del núcleo los necesita */
 addEventListener('DOMContentLoaded', () => {

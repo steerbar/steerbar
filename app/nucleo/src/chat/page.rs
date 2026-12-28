@@ -92,6 +92,8 @@ pub struct Page {
     pub project: String,
     /// Es el chat normal de Claude, que se comporta como el de ChatGPT
     pub chat: bool,
+    /// Es una sesión de Code de este ordenador, y no la sigue el plugin: ya estaba abierta al conectarlo
+    pub local: bool,
     pub model: String,
     /// Está contestando
     pub busy: bool,

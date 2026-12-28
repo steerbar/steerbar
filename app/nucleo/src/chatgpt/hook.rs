@@ -168,8 +168,10 @@ fn is_approved(config: &str, group: usize, hook: usize) -> bool {
     section.iter().any(|line| line.starts_with("trusted_hash")) && !section.iter().any(|line| line.replace(' ', "") == "enabled=false")
 }
 
-pub fn install() -> io::Result<()> {
-    let ours = json!({ "type": "command", "command": command()?, "timeout": PATIENCE, "statusMessage": "Esperando tu respuesta en Steerbar" });
+/// `waiting` es lo que enseña ChatGPT mientras espera tu respuesta, en el idioma de la tarjeta
+pub fn install(waiting: Option<&str>) -> io::Result<()> {
+    let waiting = waiting.unwrap_or("Esperando tu respuesta en Steerbar");
+    let ours = json!({ "type": "command", "command": command()?, "timeout": PATIENCE, "statusMessage": waiting });
     change(&file()?, Some(ours))
 }
 

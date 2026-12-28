@@ -7,20 +7,20 @@ const host = url => { try { return new URL(url).host } catch { return url ?? '' 
 
 /* Herramientas de la app de escritorio y del navegador */
 const NAMES = {
-  screenshot: 'Mirar la pantalla', app_screenshot: 'Mirar una ventana', zoom: 'Mirar de cerca', app_zoom: 'Mirar de cerca',
-  left_click: 'Hacer clic', right_click: 'Hacer clic derecho', middle_click: 'Hacer clic', double_click: 'Hacer doble clic', triple_click: 'Hacer triple clic', app_click: 'Hacer clic',
-  left_click_drag: 'Arrastrar', mouse_move: 'Mover el ratón', scroll: 'Desplazarse', app_scroll: 'Desplazarse', type: 'Escribir con el teclado', app_type: 'Escribir con el teclado', key: 'Pulsar una tecla', app_key: 'Pulsar una tecla',
-  computer_batch: 'Varios pasos en la pantalla', app_batch: 'Varios pasos en una ventana', app_menu: 'Usar un menú', app_list_windows: 'Buscar ventanas', app_ax_find: 'Buscar un botón', wait: 'Esperar un momento', wait_agent: 'Esperar a sus subagentes', view_image: 'Mirar una imagen', generate_image: 'Crear una imagen',
-  navigate: 'Abrir una página', computer: 'Usar el navegador', read_page: 'Leer la página', get_page_text: 'Leer la página', find: 'Buscar en la página', form_input: 'Rellenar un campo',
-  request_access: 'Pedirte usar una aplicación', request_full_control: 'Pedirte el control de la pantalla', request_directory: 'Pedirte una carpeta', set_setting: 'Pedirte cambiar un ajuste',
+  screenshot: 'screen', app_screenshot: 'window', zoom: 'zoom', app_zoom: 'zoom',
+  left_click: 'click', right_click: 'right', middle_click: 'click', double_click: 'double', triple_click: 'triple', app_click: 'click',
+  left_click_drag: 'drag', mouse_move: 'move', scroll: 'scroll', app_scroll: 'scroll', type: 'type', app_type: 'type', key: 'key', app_key: 'key',
+  computer_batch: 'batch', app_batch: 'appBatch', app_menu: 'menu', app_list_windows: 'windows', app_ax_find: 'button', wait: 'wait', wait_agent: 'agents', view_image: 'image', generate_image: 'generate',
+  navigate: 'page', computer: 'browser', read_page: 'readPage', get_page_text: 'readPage', find: 'find', form_input: 'field',
+  request_access: 'access', request_full_control: 'control', request_directory: 'folder', set_setting: 'setting',
 }
 
 /* Las que abren una ventana de Claude para pedirte algo. Steerbar no puede contestarlas. */
 const DIALOGS = {
-  request_access: i => 'Quiere usar ' + (i.apps || 'una aplicación') + '.',
-  request_full_control: () => 'Quiere controlar toda la pantalla.',
-  request_directory: () => 'Quiere entrar en otra carpeta.',
-  set_setting: () => 'Quiere cambiar un ajuste.',
+  request_access: i => i.apps ? tr('dialog.app', { apps: i.apps }) : tr('dialog.access'),
+  request_full_control: () => tr('dialog.control'),
+  request_directory: () => tr('dialog.folder'),
+  set_setting: () => tr('dialog.setting'),
 }
 const mcp = tool => /^mcp__(.+?)__(.+)$/.exec(tool)
 const dialogOf = t => { const m = mcp(t.name); return m && /^(computer-use|ccd_)/.test(m[1]) ? DIALOGS[m[2]]?.(t.input) : undefined }
@@ -28,48 +28,45 @@ const dialogOf = t => { const m = mcp(t.name); return m && /^(computer-use|ccd_)
 /* Llevan la cuenta del trabajo, pero no son trabajo */
 const HIDDEN = /^Task(Create|Update|List|Get|Stop|Output)$|^TodoWrite$|^ToolSearch$|^mcp__ccd_(turn__|session__mark_chapter)/
 
-/* Qué hace una herramienta, en pocas palabras */
-function brief(tool, i = {}) {
+/* Codex cambia varios archivos de una vez: se dice el primero y cuántos más */
+const edited = i => !i.file_path ? tr('tool.files') : i.more ? tr('tool.more', { file: file(i.file_path), count: i.more }) : file(i.file_path)
+
+/* Cada idioma da la acción y su estado en curso por separado. Los nombres de herramientas,
+   las órdenes y las descripciones del agente nunca se conjugan. */
+function brief(tool, i = {}, active = false) {
+  const action = (id, value) => tr((active ? 'doing.' : 'tool.') + id, { value })
   switch (tool) {
-    case 'Bash': case 'PowerShell': return i.description || i.command || tool
-    case 'Paso': return i.description       // lo dice la ventana de la aplicación, ya contado
-    case 'Read': return 'Leer ' + file(i.file_path)
-    case 'Write': return 'Escribir ' + file(i.file_path)
-    case 'Edit': return 'Cambiar ' + file(i.file_path)
-    case 'NotebookEdit': return 'Cambiar ' + file(i.notebook_path)
-    case 'Grep': case 'Glob': return 'Buscar ' + (i.pattern ?? '')
-    case 'WebFetch': return 'Abrir ' + host(i.url)
-    case 'WebSearch': return 'Buscar en internet: ' + (i.query ?? '')
-    case 'Agent': case 'Task': return 'Subagente: ' + (i.description ?? '')
-    case 'Skill': return 'Usar ' + (i.skill || i.name || 'una skill')
-    case 'AskUserQuestion': return 'Preguntarte'
-    case 'ExitPlanMode': return 'Proponerte un plan'
+    case 'Bash': case 'PowerShell': return i.description || (active ? tr('doing.command', { command: i.command }) : i.command || tool)
+    case 'Paso': return i.description
+    case 'Read': return action('read', file(i.file_path))
+    case 'Write': return action('write', edited(i))
+    case 'Edit': return action('edit', edited(i))
+    case 'NotebookEdit': return action('edit', file(i.notebook_path))
+    case 'Grep': case 'Glob': return action('search', i.pattern)
+    case 'WebFetch': return action('open', host(i.url))
+    case 'WebSearch': return action('web', i.query)
+    case 'Agent': case 'Task': return action('agent', i.description)
+    case 'Skill': return action('skill', i.skill || i.name || tr('tool.someSkill'))
+    case 'AskUserQuestion': return action('question')
+    case 'ExitPlanMode': return action('plan')
   }
   const m = mcp(tool)
   if (!m) return tool
-  return (i.url && 'Abrir ' + host(i.url)) || NAMES[m[2]] || m[2].replaceAll('_', ' ') + ' (' + m[1].replaceAll('_', ' ') + ')'
+  if (i.url) return action('open', host(i.url))
+  if (Object.hasOwn(NAMES, m[2])) return action(NAMES[m[2]])
+  return m[2].replaceAll('_', ' ') + ' (' + m[1].replaceAll('_', ' ') + ')'
 }
-
-/* Lo mismo mientras lo hace: «Leer mapa.png» → «Leyendo mapa.png» */
-const DOING = {
-  Leer: 'Leyendo', Escribir: 'Escribiendo', Cambiar: 'Cambiando', Buscar: 'Buscando', Abrir: 'Abriendo', Usar: 'Usando', Mirar: 'Mirando', Hacer: 'Haciendo',
-  Arrastrar: 'Arrastrando', Mover: 'Moviendo', Desplazarse: 'Desplazándose', Pulsar: 'Pulsando', Rellenar: 'Rellenando', Esperar: 'Esperando', Crear: 'Creando',
-  Pedirte: 'Pidiéndote', Preguntarte: 'Preguntándote', Proponerte: 'Proponiéndote',
-}
-function doing(tool, i) {
-  if (tool === 'Bash' || tool === 'PowerShell') return i.description || 'Ejecutando ' + (i.command ?? '')
-  if (tool === 'Paso') return i.description
-  return brief(tool, i).replace(/^\S+/, w => DOING[w] ?? w)
-}
+const doing = (tool, i) => brief(tool, i, true)
 
 /* Qué pide. Cabe en una línea, y debajo va el comando o el archivo entero */
 const ASKS = {
-  Bash: 'Quiere ejecutar un comando', PowerShell: 'Quiere ejecutar un comando',
-  Write: 'Quiere escribir un archivo', Edit: 'Quiere cambiar un archivo', NotebookEdit: 'Quiere cambiar un cuaderno',
-  apply_patch: 'Quiere cambiar archivos', Read: 'Quiere leer un archivo', WebFetch: 'Quiere abrir una página web', WebSearch: 'Quiere buscar en internet',
+  Bash: 'ask.command', PowerShell: 'ask.command',
+  Write: 'ask.write', Edit: 'ask.edit', NotebookEdit: 'ask.notebook',
+  apply_patch: 'ask.patch', Read: 'ask.read', WebFetch: 'ask.open', WebSearch: 'ask.search',
 }
 
 function clock(ms) {
   const t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, two = x => String(x).padStart(2, '0')
-  return h ? `${h}h ${two(m)}m ${two(t % 60)}s` : m ? `${m}m ${two(t % 60)}s` : t + 's'
+  const s = t % 60
+  return h ? tr('time.hms', { h, m: two(m), s: two(s) }) : m ? tr('time.ms', { m, s: two(s) }) : tr('time.s', { s })
 }

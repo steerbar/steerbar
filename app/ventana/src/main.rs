@@ -9,6 +9,7 @@ mod providers;
 mod snip;
 mod gesture;
 mod key;
+mod language;
 mod place;
 mod update;
 
@@ -18,9 +19,10 @@ use std::{panic, process, thread};
 
 use steerbar_nucleo::{Server, Shell, goodbye, note, side_job};
 use serde_json::{Value, json};
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{include_image, App, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use desktop::Desktop;
 use key::Key;
@@ -68,7 +70,8 @@ fn main() {
 fn fail(error: &dyn Error) -> ! {
     note(&format!("No ha podido arrancar: {error}"));
     goodbye();
-    desktop::alert(&format!("Steerbar no ha podido arrancar.\n\n{error}\n\nEl detalle está en la carpeta .steerbar de tu usuario, en registro.txt."));
+    let labels = language::startup();
+    desktop::alert(&format!("{}\n\n{error}\n\n{}", labels["tray.failure"], labels["tray.log"]));
     process::exit(1)
 }
 
@@ -105,6 +108,7 @@ fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
     let place = Arc::new(Place::new(&window, move |event, detail| tell(&page, event, &detail))?);
     app.manage(place.clone());
     app.manage(TalkKey::default());
+    tray(app)?;
     // La página se queda esperando hasta ahora: en cuanto cargue le pedirá cosas a la ventana
     tauri::async_runtime::spawn(server.run());
     let (handle, here) = (app.handle().clone(), place.clone());
@@ -112,7 +116,6 @@ fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
     let here = place.clone();
     thread::spawn(move || update::watch(|| here.updates()));
     thread::spawn(move || place.follow());
-    tray(app)?;
     Ok(())
 }
 
@@ -140,6 +143,9 @@ fn talk_key(app: &AppHandle, on: bool) -> Result<String, String> {
 }
 
 struct Choices {
+    show: MenuItem<tauri::Wry>,
+    hide: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
     capture: CheckMenuItem<tauri::Wry>,
     gesture: CheckMenuItem<tauri::Wry>,
 }
@@ -159,7 +165,18 @@ fn orders(app: AppHandle) -> Shell {
             }
             "agent" => return providers::open(&place.desktop, order["provider"].as_str().unwrap_or_default()).map(|_| json!({})),
             "providers" => return Ok(providers::available(&place.desktop)),
-            "preferences" => return place.preferences(order.get("value")),
+            "preferences" => {
+                let mut reply = place.preferences(order.get("value"))?;
+                let system = language::system();
+                reply["systemLanguage"] = system.into();
+                if order.get("value").is_some() {
+                    let labels = language::labels(&reply["value"], system);
+                    if let Some(items) = app.try_state::<Choices>() {
+                        items.translate(labels).map_err(|e| e.to_string())?;
+                    }
+                }
+                return Ok(reply);
+            }
             "options" => {
                 if let Some(items) = app.try_state::<Choices>() {
                     if let Some(yes) = order["captured"].as_bool() {
@@ -193,18 +210,42 @@ fn orders(app: AppHandle) -> Shell {
     })
 }
 
+/// El de junto al reloj, dibujado al tamaño que toca según la escala de la pantalla. El del programa es el
+/// grande, y al encogerlo Windows lo emborrona.
+fn small_icon(app: &App) -> Image<'static> {
+    let scale = app.primary_monitor().ok().flatten().map_or(1.0, |screen| screen.scale_factor());
+    match (16.0 * scale).round() as u32 {
+        0..=16 => include_image!("icons/tray-16.png"),
+        17..=20 => include_image!("icons/tray-20.png"),
+        21..=24 => include_image!("icons/tray-24.png"),
+        _ => include_image!("icons/tray-32.png"),
+    }
+}
+
+impl Choices {
+    fn translate(&self, labels: &language::Labels) -> tauri::Result<()> {
+        self.show.set_text(&labels["tray.show"])?;
+        self.hide.set_text(&labels["common.hide"])?;
+        self.capture.set_text(&labels["tray.capture"])?;
+        self.gesture.set_text(&labels["tray.move"])?;
+        self.quit.set_text(&labels["tray.quit"])
+    }
+}
+
 fn tray(app: &App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Mostrar Steerbar", true, None::<&str>)?;
-    let hide = MenuItem::with_id(app, "hide", "Ocultar", true, None::<&str>)?;
+    let labels = language::startup();
+    let show = MenuItem::with_id(app, "show", &labels["tray.show"], true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "hide", &labels["common.hide"], true, None::<&str>)?;
     let captured = app.state::<Arc<Place>>().is_captured();
-    let captured = CheckMenuItem::with_id(app, "captured", "Que salga en mis capturas de pantalla", true, captured, None::<&str>)?;
+    let captured = CheckMenuItem::with_id(app, "captured", &labels["tray.capture"], true, captured, None::<&str>)?;
     let gesture = app.state::<Arc<Place>>().gestures();
-    let gesture = CheckMenuItem::with_id(app, "gesture", "Mover desde cualquier sitio con Mayús + botón derecho", cfg!(windows), gesture, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+    let gesture = CheckMenuItem::with_id(app, "gesture", &labels["tray.move"], cfg!(windows), gesture, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", &labels["tray.quit"], true, None::<&str>)?;
     let line = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&show, &hide, &line, &gesture, &captured, &line, &quit])?;
-    app.manage(Choices { capture: captured.clone(), gesture: gesture.clone() });
-    let mut tray = TrayIconBuilder::new()
+    app.manage(Choices { show, hide, quit, capture: captured.clone(), gesture: gesture.clone() });
+    TrayIconBuilder::new()
+        .icon(small_icon(app))
         .tooltip("Steerbar")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -220,10 +261,7 @@ fn tray(app: &App) -> tauri::Result<()> {
             if let TrayIconEvent::Click { button: MouseButton::Left, .. } = event {
                 desktop(tray.app_handle(), Desktop::show);
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }

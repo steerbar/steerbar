@@ -5,9 +5,9 @@
 [**Descargar para Windows**](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-instalador.exe) · [steer.bar](https://steer.bar) · [Documentación](https://steer.bar/instalar.html) · [Invítame a un café](https://ko-fi.com/steerbar)
 
 <p>
-  <img src="web/imagenes/trabaja.webp" width="32%" alt="La tarjeta mientras Claude trabaja, con su plan y lo que hace ahora">
-  <img src="web/imagenes/permiso.webp" width="32%" alt="Un permiso, con el comando entero y los botones para permitirlo o denegarlo">
-  <img src="web/imagenes/chatgpt.webp" width="32%" alt="La tarjeta con una conversación de ChatGPT">
+  <img src="https://steer.bar/imagenes/trabaja.webp" width="32%" alt="La tarjeta mientras Claude trabaja, con su plan y lo que hace ahora">
+  <img src="https://steer.bar/imagenes/permiso.webp" width="32%" alt="Un permiso, con el comando entero y los botones para permitirlo o denegarlo">
+  <img src="https://steer.bar/imagenes/chatgpt.webp" width="32%" alt="La tarjeta con una conversación de ChatGPT">
 </p>
 
 - **Mira de reojo:** qué hace cada agente, cuánto lleva, qué le queda del plan y cuánto has gastado.
@@ -18,7 +18,11 @@
 
 ## Instalarla
 
-Descarga el instalador y ábrelo. Windows avisará de que no reconoce el programa, porque su firma es de pago y todavía no la tiene: pulsa **Más información** y **Ejecutar de todas formas**. De momento solo habla español.
+Descarga el instalador y ábrelo. Windows avisará de que no reconoce el programa, porque su firma es de pago y todavía no la tiene: pulsa **Más información** y **Ejecutar de todas formas**.
+
+Habla español e inglés, y sigue el idioma de Windows. Puedes elegir otro en **Primeros pasos** o con un clic derecho en la cara, en **Opciones → Idioma**.
+
+**English** · Steerbar follows your Windows display language. To switch languages, right-click the face and choose **Options → Language**. [Translation guide](app/idiomas/README.md).
 
 La guía completa, con los límites conocidos y cómo se quita, está en [LEEME.md](LEEME.md).
 

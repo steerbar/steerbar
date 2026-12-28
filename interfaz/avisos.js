@@ -45,6 +45,19 @@ function ack(a, text, bad = false) {
   refresh()
 }
 
+/* Una sesión de Code que ya estaba abierta al conectar Claude se lee de su ventana: sale lo que hace y su
+   plan, pero sus permisos no pasan por aquí. Hay que decirlo, y una vez basta. Se espera un poco porque
+   la que acaba de empezar también se ve así hasta que llega por el plugin. */
+const LINKING = 20000, explained = new Set()
+const isUnlinked = s => plugin === 'ok' && !!s?.local && s.online && s.status === 'busy' && Date.now() - s.turn.at >= LINKING
+function explainUnlinked(a, s) {
+  if (!isUnlinked(s) || explained.has(called(s)) || !kept || resting || state[a].notices.some(n => n.type === 'ack')) return
+  explained.add(called(s))
+  const text = () => tr('notice.unlinked')
+  pop(a, { type: 'ack', session: s.id, message: '', status: '', text, from: null, bad: false }, reading(text()))
+  refresh()
+}
+
 /* Al ir a ChatGPT, los permisos que esperaban aquí te los pide él; al volver, ya los has visto */
 document.addEventListener('front', e => {
   const was = front
@@ -158,7 +171,7 @@ function watchWaiting(s) {
   const known = state[a].notices.some(n => needsReply(n) && n.session === s.id)
   if (known || Date.now() - s.waitingAt < WAIT_GRACE) return
   const question = s.waitingFor === 'input needed'
-  state[a].notices.push({ id, type: question ? 'question' : 'permission', session: s.id, text: question ? 'Espera una respuesta tuya.' : 'Espera tu permiso.' })
+  state[a].notices.push({ id, type: question ? 'question' : 'permission', session: s.id, get text() { return question ? tr('notice.waitAnswer') : tr('notice.waitPermission') } })
   wake(a)
 }
 
@@ -170,7 +183,7 @@ function watchDialogs(s) {
     if (state[a].notices.some(n => n.tool === t.id)) continue
     // Si ya tenía permiso no abre nada y acaba enseguida
     if (Date.now() - t.at < WAIT_GRACE) { lookAgain(s, watchDialogs, WAIT_GRACE); continue }
-    state[a].notices.push({ id: 'dialog-' + t.id, type: 'permission', session: s.id, tool: t.id, text: dialogOf(t) })
+    state[a].notices.push({ id: 'dialog-' + t.id, type: 'permission', session: s.id, tool: t.id, get text() { return dialogOf(t) } })
     wake(a)
   }
 }
@@ -224,7 +237,7 @@ function leave(n) {
   api('/ui/answer', { request: n.id, answer: { action: 'app' } })
   const a = state.findIndex(st => st.notices.includes(n))
   dropNotices(a, x => x === n)
-  if (!n.separate) state[a].notices.push({ id: 'app-' + n.id, type: 'permission', session: n.session, left: Date.now(), text: 'Te está pidiendo permiso allí.' })
+  if (!n.separate) state[a].notices.push({ id: 'app-' + n.id, type: 'permission', session: n.session, left: Date.now(), get text() { return tr('notice.there') } })
   refresh()
 }
 function watchLeft(s) {
@@ -243,9 +256,9 @@ function closeRequest(m) {
     dropNotices(a, x => x === n)
     const writing = st.draftFor === request && st.draft
     if (st.draftFor === request) { st.draftFor = ''; st.draftSession = n.session }
-    if (by === 'steerbar' && !n.pressed) ack(a, 'Respondido.')
-    else if (by === 'failed') ack(a, 'La respuesta no ha llegado a tiempo. Mira en ' + APPS[a].name + '.', true)
-    else if (by === 'app') ack(a, 'Ya respondido en ' + APPS[a].name + '.' + (writing ? ' Lo que has escrito sigue abajo.' : ''))
+    if (by === 'steerbar' && !n.pressed) ack(a, tr('notice.sent'))
+    else if (by === 'failed') ack(a, tr('notice.late', { app: APPS[a].name }), true)
+    else if (by === 'app') ack(a, tr('notice.answered', { app: APPS[a].name }) + (writing ? tr('notice.draft') : ''))
   })
 }
 
@@ -260,7 +273,7 @@ async function reply(n, answer) {
   if (!r.ok) {
     const owner = state.findIndex(st => st.notices.includes(n))
     if (owner < 0) return
-    Object.assign(n, { sending: false, pressed: 0, approved: false, failed: n.failed + 1, error: r.reason + '. Mira en ' + APPS[owner].name + '.' })
+    Object.assign(n, { sending: false, pressed: 0, approved: false, failed: n.failed + 1, error: tr('notice.check', { reason: r.reason, app: APPS[owner].name }) })
     refresh()
   }
 }
@@ -272,7 +285,7 @@ function decide(n, action, e, text) {
   n.pressed = performance.now()
   n.approved = yes && !plan
   const buttons = n === topNotice(app) && msg.querySelector('.acts')
-  if (buttons) Move.fill(buttons, e, yes ? 'yes' : 'no', plan ? (yes ? 'Aprobado' : 'Sigue planeando') : actions[action].done)
+  if (buttons) Move.fill(buttons, e, yes ? 'yes' : 'no', plan ? (yes ? tr('notice.approved') : tr('notice.planning')) : tr('confirmed.' + action))
   reply(n, text ? { action, text } : { action })
 }
 

@@ -376,12 +376,13 @@ async fn ui_voice(State(app): Shared, Json(wish): Json<Wish>) -> Response {
 struct Plugin {
     app: String,
     install: bool,
+    waiting: Option<String>,
 }
 
 /// Conecta o desconecta una aplicación, cuando el usuario lo pulsa
 async fn ui_plugin(Json(p): Json<Plugin>) -> Response {
     let (name, done) = match (&*p.app, p.install) {
-        ("chatgpt", true) => ("Avisos de permiso de ChatGPT", chatgpt::hook::install()),
+        ("chatgpt", true) => ("Avisos de permiso de ChatGPT", chatgpt::hook::install(p.waiting.as_deref())),
         ("chatgpt", false) => ("Avisos de permiso de ChatGPT", chatgpt::hook::remove()),
         ("chatgpt-plan", on) => ("Plan de ChatGPT", chatgpt::plan::set(on)),
         ("claude", true) => ("Plugin de Claude", plugin::install()),
@@ -464,6 +465,8 @@ files! {
     "app.css" => "text/css; charset=utf-8",
     "apariencias.css" => "text/css; charset=utf-8",
     "skins.css" => "text/css; charset=utf-8",
+    "catalogos.js" => "text/javascript; charset=utf-8",
+    "idiomas.js" => "text/javascript; charset=utf-8",
     "text.js" => "text/javascript; charset=utf-8",
     "names.js" => "text/javascript; charset=utf-8",
     "pace.js" => "text/javascript; charset=utf-8",

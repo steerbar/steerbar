@@ -10,31 +10,32 @@ const STEPS = [
     data: () => [plugin, devices?.claude],
     draw() {
       const ok = plugin === 'ok'
-      const text = ok ? 'Conectado. Abre una conversación nueva en la pestaña Code de Claude y saldrá aquí. Las que ya estaban abiertas salen cuando las cierras y las vuelves a abrir.'
-        : devices && !devices.claude ? 'No encuentro la app de Claude. Si usas Claude Code en la terminal, conéctalo igual. Si no, sigue: esto se queda en ＋.'
-          : 'Steerbar copia un plugin en tu carpeta de Claude Code para ver qué hace y pasarle lo que le escribas. No cambia nada más.'
+      const text = ok ? tr('setup.connected')
+        : devices && !devices.claude ? tr('setup.noClaude')
+          : tr('setup.claude')
       return [
-        entry(mark(ok ? 'done' : ''), 'Claude Code', null, ok ? 'Conectado' : 'Sin conectar'),
+        ...languageChoices(),
+        entry(mark(ok ? 'done' : ''), 'Claude Code', null, ok ? tr('setup.ready') : tr('setup.off')),
         el('p', 'hint', text),
-        ...(ok ? [] : [button(plugin === 'old' ? 'Actualizar la conexión' : 'Conectar Claude', 'wide', () => connect(true))]),
-        el('p', 'hint', 'Su chat normal, los proyectos y las sesiones en la nube salen solos cuando abres su ventana.'),
+        ...(ok ? [] : [button(plugin === 'old' ? tr('setup.update') : tr('setup.connect'), 'wide', () => connect(true))]),
+        el('p', 'hint', tr('setup.cloud')),
       ]
     },
   },
   {
     data: () => gpt,
     draw: () => [
-      entry(mark(gpt.hooks === 'none' ? '' : 'done'), 'ChatGPT y Codex', null, gpt.hooks === 'none' ? 'No lo encuentro en este ordenador' : 'Listo: no hay nada que conectar'),
-      el('p', 'hint', gpt.hooks === 'none' ? 'Si lo instalas, sus conversaciones saldrán solas.' : 'Sus conversaciones salen solas. Lo de aquí abajo es por si quieres más.'),
+      entry(mark(gpt.hooks === 'none' ? '' : 'done'), tr('setup.chat'), null, gpt.hooks === 'none' ? tr('setup.notFound') : tr('setup.builtIn')),
+      el('p', 'hint', gpt.hooks === 'none' ? tr('setup.install') : tr('setup.more')),
       ...(gpt.hooks === 'none' ? [] : chatgptChoices()),
     ],
   },
   {
     data: () => [addons.chosen, !!addons.skin, addons.all.map(x => x.skins), preferences.width, addonError],
     draw: () => [
-      el('p', 'what', 'Cómo se ve'),
+      el('p', 'what', tr('setup.look')),
       ...skinChoices(),
-      el('h3', '', 'Tamaño'),
+      el('h3', '', tr('setup.size')),
       sizeChoices(),
       ...(addonError ? [el('p', 'hint error', addonError)] : []),
     ],
@@ -42,13 +43,13 @@ const STEPS = [
   {
     data: () => [desktopOptions, preferences.idle],
     draw: () => [
-      el('p', 'what', 'Cómo la usas'),
+      el('p', 'what', tr('setup.use')),
       ...optionToggles(),
-      el('p', 'hint', 'Para mirar si hay una versión nueva se conecta a GitHub, sin mandar nada tuyo. Solo se instala si la firma quien hace Steerbar.'),
-      el('h3', '', 'Botón rápido para crear'),
-      el('div', 'muted', 'Sale en la cara cuando no hay nada en marcha.'),
+      el('p', 'hint', tr('setup.github')),
+      el('h3', '', tr('setup.create')),
+      el('div', 'muted', tr('setup.quick')),
       restChoices(),
-      el('p', 'hint', 'La tarjeta se recoge en una cara: pasa el ratón por ella para abrirla. Todo esto se cambia en ＋ › Opciones.'),
+      el('p', 'hint', tr('setup.face')),
     ],
   },
 ]
@@ -70,15 +71,15 @@ function turnTo(step) {
 }
 
 panels.setup = {
-  title: () => 'Primeros pasos · ' + (firstStep + 1) + ' de ' + STEPS.length,
+  title: () => tr('setup.step', { step: firstStep + 1, total: STEPS.length }),
   open: () => syncOptions(),
   data: () => [firstStep, pluginError, settingError, STEPS[firstStep].data()],
   draw() {
     const last = firstStep === STEPS.length - 1, problem = pluginError || settingError
     const steps = el('div', 'result-actions')
-    if (firstStep) steps.append(button('Atrás', 'link quiet', () => turnTo(firstStep - 1)))
-    else steps.append(button('Saltar', 'link quiet', endSetup))
-    steps.append(button(last ? 'Empezar' : 'Siguiente', 'link', () => (last ? endSetup() : turnTo(firstStep + 1))))
+    if (firstStep) steps.append(button(tr('common.back'), 'link quiet', () => turnTo(firstStep - 1)))
+    else steps.append(button(tr('setup.skip'), 'link quiet', endSetup))
+    steps.append(button(last ? tr('setup.start') : tr('common.next'), 'link', () => (last ? endSetup() : turnTo(firstStep + 1))))
     return [...STEPS[firstStep].draw(), ...(problem ? [el('p', 'hint error', problem)] : []), steps]
   },
 }

@@ -1,11 +1,7 @@
 'use strict'
 /* Steerbar · qué hace ahora cada agente: la cara, la frase de estado y lo gastado */
 
-const moods = {
-  idle: 'En reposo', loading: 'Empezando', working: 'Trabajando', thinking: 'Pensando',
-  done: 'Terminado', error: 'Error', question: 'Pregunta pendiente', permission: 'Permiso pendiente',
-}
-const priority = Object.keys(moods)
+const priority = ['idle', 'loading', 'working', 'thinking', 'done', 'error', 'question', 'permission']
 function drawFace() {
   let mood = awaitingSnapshot ? 'loading' : 'idle'
   const sources = new Set()
@@ -33,7 +29,7 @@ function drawFace() {
   if (face.dataset.mood !== mood) face.dataset.mood = mood
   FaceMotion.show(resting && mood === 'idle' ? 'ready' : mood)
   face.classList.toggle('waiting', mood === 'permission' || mood === 'question')
-  const label = 'Steerbar · ' + moods[mood] + (sources.size ? ' · ' + [...sources].join(', ') : '')
+  const label = 'Steerbar · ' + tr('status.' + mood) + (sources.size ? ' · ' + [...sources].join(', ') : '')
   if (face.title !== label) face.title = face.ariaLabel = label
 }
 
@@ -47,28 +43,28 @@ const asking = s => state[appOf(s)].notices.find(n => needsReply(n) && n.session
 
 /* Qué hace ahora: la frase, el color del punto y si lleva brillo. Todas las frases están aquí. */
 function statusOf(s) {
-  if (offline) return ['Sin conexión', 'off']
-  if (!s) return ['Sin sesión', 'off']
-  if (!s.online) return ['Conversación cerrada', 'off']
+  if (offline) return [tr('status.offline'), 'off']
+  if (!s) return [tr('status.noSession'), 'off']
+  if (!s.online) return [tr('status.closed'), 'off']
   // `stale`: la base falló en esta vuelta y se republica el último estado válido.
   // No es un estado nuevo: se dice que se está cargando, no que trabaja ni que está en reposo.
-  if (s.stale) return ['Cargando…', 'off']
+  if (s.stale) return [tr('status.refresh'), 'off']
   const n = asking(s)
   if (s.status === 'waiting' || (n && s.status === 'busy')) {
     const ask = s.waitingFor === 'input needed' || n?.type === 'question'
-    if (n && !n.canReply) return ['Te espera en ' + APPS[appOf(s)].name, ask ? 'ask' : 'wait']
-    if (n?.request?.kind === 'plan') return ['Te propone un plan', 'wait']
-    return ask ? ['Te hace una pregunta', 'ask'] : ['Necesita tu permiso', 'wait']
+    if (n && !n.canReply) return [tr('status.elsewhere', { app: APPS[appOf(s)].name }), ask ? 'ask' : 'wait']
+    if (n?.request?.kind === 'plan') return [tr('status.plan'), 'wait']
+    return ask ? [tr('status.asks'), 'ask'] : [tr('status.needsPermission'), 'wait']
   }
   if (s.status === 'busy') {
     const tool = s.tools.findLast(t => !t.end && !t.agent && !HIDDEN.test(t.name))
     if (tool) return [doing(tool.name, tool.input), 'go']
-    if (s.pace?.phase === 'think') return ['Pensando', 'talk', true]
-    if (s.pace?.phase === 'write') return ['Escribiendo', 'talk', true]
-    return [s.turn?.end && s.agents.some(x => !x.end && !x.review) ? 'Espera a sus subagentes' : 'Trabajando', 'go']
+    if (s.pace?.phase === 'think') return [tr('status.thinking'), 'talk', true]
+    if (s.pace?.phase === 'write') return [tr('status.writing'), 'talk', true]
+    return [s.turn?.end && s.agents.some(x => !x.end && !x.review) ? tr('status.waiting') : tr('status.working'), 'go']
   }
-  if (!s.turn?.end) return ['En reposo', 'off']
-  return { answer: ['Terminado', 'done'], aborted: ['Parado', 'off'] }[s.turn.reason] ?? ['Se ha parado por un error', 'bad']
+  if (!s.turn?.end) return [tr('status.idle'), 'off']
+  return { answer: [tr('status.done'), 'done'], aborted: [tr('status.stopped'), 'off'] }[s.turn.reason] ?? [tr('status.failed'), 'bad']
 }
 
 /* Los límites son de la cuenta: de cada uno vale el dato más nuevo, lo diga una sesión o la ventana
