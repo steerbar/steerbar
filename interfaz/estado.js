@@ -31,7 +31,8 @@ const sent = new Map()       // mensajes enviados que aún no se han entregado
 const settled = new Set()    // preguntas de ChatGPT que ya has contestado o has quitado
 const newState = () => ({ notices: [], pinned: '', auto: '', draft: '', draftFor: '', draftSession: '' })
 const state = APPS.map(newState)
-let app = 0, shell = false, plugin = 'ok', gpt = { hooks: 'none', plan: false }, usage = {}, pluginError = '', offline = '', panel = '', shownId = '', shownAt = -CLICK_GUARD
+let app = 0, shell = false, plugin = 'ok', terminal = false, gpt = { hooks: 'none', plan: false }, usage = {}, pluginError = '', offline = '', panel = '', shownId = '', shownAt = -CLICK_GUARD
+const onlyTerminal = () => terminal && devices?.claude === false   // Claude Code sí, pero sin la app de escritorio
 const talk = { on: false, ending: false }   // el dictado, que lleva voz.js
 let opened = false           // el ratón está encima, o se acaba de ir
 let kept = false            // la ventana se queda abierta tras elegir un proveedor

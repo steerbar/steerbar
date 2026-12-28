@@ -2,7 +2,8 @@
 //! ha escrito otra persona, y de aquí salen un programa que abrir y unos textos que leer.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -19,6 +20,8 @@ pub const API: u32 = 1;
 const TAKEN: &[&str] = &["claude", "chatgpt", "codex", "nueva", "ventana", "steerbar"];
 const MAX_ICON: u64 = 128 * 1024;
 const MAX_FILES: usize = 4000;
+const MAX_MANIFEST: u64 = 128 * 1024;
+const MAX_FOLDER: u64 = 512 * 1024 * 1024;
 const MAX_NAME: usize = 40;
 const MAX_LANGUAGES: usize = 100;
 
@@ -96,6 +99,9 @@ pub struct Agent {
 
 impl Manifest {
     pub fn read(folder: &Path) -> Result<Self, String> {
+        if fs::metadata(folder.join(FILE)).is_ok_and(|file| file.len() > MAX_MANIFEST) {
+            return Err(format!("Su {FILE} pesa demasiado: como mucho, {} KB", MAX_MANIFEST / 1024));
+        }
         let text = fs::read_to_string(folder.join(FILE)).map_err(|_| format!("No encuentro su {FILE}"))?;
         // Windows deja a veces una marca al principio que JSON no admite
         let raw: Raw = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Su {FILE} tiene un error en la línea {}: {e}", e.line()))?;
@@ -219,29 +225,75 @@ pub fn image(folder: &Path, name: &str, max: u64) -> Result<PathBuf, String> {
     }
 }
 
-/// La huella de una carpeta: qué archivos tiene, cuánto miden y cuándo cambiaron. Si es otra que
-/// cuando la persona encendió el plugin, ya no es lo que dio por bueno.
-pub fn print_of(folder: &Path) -> Result<String, String> {
-    let (mut files, mut folders) = (Vec::new(), vec![folder.to_owned()]);
+/// Un archivo de su carpeta
+struct Part {
+    name: String,
+    /// Nada, si es un enlace a otro de la misma carpeta
+    path: Option<PathBuf>,
+    size: u64,
+    changed: u128,
+}
+
+fn parts_of(folder: &Path) -> Result<Vec<Part>, String> {
+    let (mut parts, mut folders, mut size) = (Vec::new(), vec![folder.to_owned()], 0);
+    let unread = |_| "No puedo leer su carpeta".to_owned();
     while let Some(one) = folders.pop() {
-        for entry in fs::read_dir(&one).map_err(|_| "No puedo leer su carpeta")?.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                folders.push(entry.path());
+        for entry in fs::read_dir(&one).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let (path, meta) = (entry.path(), entry.metadata().map_err(unread)?);
+            let mut name = path.strip_prefix(folder).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let link = meta.is_symlink();
+            if link {
+                // Lo que hay al otro lado podría cambiar sin que cambie la carpeta
+                let (home, to) = (folder.canonicalize().map_err(unread)?, path.canonicalize().map_err(unread)?);
+                let inside = to.strip_prefix(&home).map_err(|_| format!("«{name}» es un enlace a algo de fuera de su carpeta"))?;
+                name = format!("{name} -> {}", inside.to_string_lossy());
+            } else if meta.is_dir() {
+                folders.push(path);
                 continue;
             }
+            size += if link { 0 } else { meta.len() };
             let changed = meta.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
-            let name = entry.path().strip_prefix(folder).unwrap_or(&entry.path()).to_string_lossy().replace('\\', "/");
-            files.push(format!("{name}\0{}\0{changed}\n", meta.len()));
-            if files.len() > MAX_FILES {
+            parts.push(Part { name, path: (!link).then_some(path), size: meta.len(), changed });
+            if parts.len() > MAX_FILES {
                 return Err(format!("Su carpeta tiene más de {MAX_FILES} archivos"));
+            }
+            if size > MAX_FOLDER {
+                return Err(format!("Su carpeta pesa demasiado: como mucho, {} MB", MAX_FOLDER >> 20));
             }
         }
     }
-    files.sort_unstable();
+    parts.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(parts)
+}
+
+fn hex(hash: Sha256, bytes: usize) -> String {
+    hash.finalize().iter().take(bytes).map(|b| format!("{b:02x}")).collect()
+}
+
+/// La huella de una carpeta: qué archivos tiene y qué hay dentro de cada uno. Si es otra que cuando la
+/// persona encendió el plugin, ya no es lo que dio por bueno.
+pub fn print_of(folder: &Path) -> Result<String, String> {
     let mut hash = Sha256::new();
-    files.iter().for_each(|file| hash.update(file));
-    Ok(hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect())
+    for part in parts_of(folder)? {
+        let mut own = Sha256::new();
+        if let Some(path) = &part.path {
+            File::open(path).and_then(|mut file| io::copy(&mut file, &mut own)).map_err(|_| format!("No puedo leer «{}»", part.name))?;
+        }
+        hash.update(part.name);
+        hash.update([0]);
+        hash.update(own.finalize());
+    }
+    Ok(format!("2-{}", hex(hash, 16)))
+}
+
+/// Cuánto miden y cuándo cambiaron, sin leerlos. Sirve para no leerlos otra vez cada pocos segundos con la lista a
+/// la vista; para abrir algo, no: quien cambie un archivo puede dejarle la fecha que tenía. Hasta la 1.0.1, la
+/// huella era esta.
+pub fn quick_print_of(folder: &Path) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    parts_of(folder)?.iter().for_each(|part| hash.update(format!("{}\0{}\0{}\n", part.name, part.size, part.changed)));
+    Ok(hex(hash, 12))
 }
 
 #[cfg(test)]
@@ -329,6 +381,13 @@ pub mod tests {
         assert_ne!(second, first);
         fs::write(dir.join("nuevo.dll"), "").unwrap();
         assert_ne!(print_of(&dir).unwrap(), second);
+        // Otro texto igual de largo, y con la fecha de antes
+        let (path, third) = (dir.join("dentro/eco.mjs"), print_of(&dir).unwrap());
+        let (quick, date) = (quick_print_of(&dir).unwrap(), fs::metadata(&path).unwrap().modified().unwrap());
+        fs::write(&path, "malo").unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(date).unwrap();
+        assert_eq!(quick_print_of(&dir).unwrap(), quick);
+        assert_ne!(print_of(&dir).unwrap(), third);
         fs::remove_dir_all(dir).unwrap();
     }
 

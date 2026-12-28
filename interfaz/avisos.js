@@ -49,11 +49,14 @@ function ack(a, text, bad = false) {
    plan, pero sus permisos no pasan por aquí. Hay que decirlo, y una vez basta. Se espera un poco porque
    la que acaba de empezar también se ve así hasta que llega por el plugin. */
 const LINKING = 20000, explained = new Set()
-const isUnlinked = s => plugin === 'ok' && !!s?.local && s.online && s.status === 'busy' && Date.now() - s.turn.at >= LINKING
+const isUnlinked = s => (plugin === 'ok' || !!s?.terminal) && !!s?.local && s.online && s.status === 'busy' && Date.now() - s.turn.at >= LINKING
+/* De una terminal se sabe seguro: antes de enseñarla ya se le ha dado tiempo al plugin */
+const isApart = s => isUnlinked(s) || (!!s?.terminal && !!s.local && s.online)
+const whyUnlinked = s => tr(s.blocked ? s.terminal ? 'notice.blocked' : 'notice.blockedApp' : !s.terminal ? 'notice.unlinked' : plugin === 'ok' ? 'notice.unlinkedTerminal' : 'notice.unconnected')
 function explainUnlinked(a, s) {
   if (!isUnlinked(s) || explained.has(called(s)) || !kept || resting || state[a].notices.some(n => n.type === 'ack')) return
   explained.add(called(s))
-  const text = () => tr('notice.unlinked')
+  const text = () => whyUnlinked(s)
   pop(a, { type: 'ack', session: s.id, message: '', status: '', text, from: null, bad: false }, reading(text()))
   refresh()
 }
@@ -71,7 +74,7 @@ document.addEventListener('front', e => {
 
 function finished(a, s) {
   dropNotices(a, n => n.type === 'live' && n.session === s.id)
-  if (s.turn.reason === 'aborted') return
+  if (s.turn.reason === 'aborted' || s.auto) return
   const bad = s.turn.reason !== 'answer'
   const n = pop(a, { type: 'done', session: s.id, turn: s.turn.id, bad, refused: s.turn.reason === 'refusal', text: s.final?.text ?? '', far: false })
   if (bad) glance(n)
@@ -136,7 +139,7 @@ function presentResult() {
 function restoreFinals(list = sessions.values()) {
   for (const s of list) {
     const a = appOf(s), t = s.turn
-    if (s.status !== 'idle' || !t?.end || t.reason === 'aborted' || !s.final?.text || hiddenFinals.has(t.id)) continue
+    if (s.auto || s.status !== 'idle' || !t?.end || t.reason === 'aborted' || !s.final?.text || hiddenFinals.has(t.id)) continue
     if (state[a].notices.some(n => n.type === 'done' && n.session === s.id)) continue
     pop(a, { type: 'done', session: s.id, turn: t.id, bad: t.reason !== 'answer', refused: t.reason === 'refusal', text: s.final.text, far: true })
   }
@@ -204,7 +207,12 @@ function settle(n, answers) {
   refresh()
 }
 
+const isAsking = list => Array.isArray(list) && list.length > 0 && list.every(q => typeof q?.question === 'string' && (q.options == null || Array.isArray(q.options)))
+
 function openRequest(r) {
+  // Sin algo que enseñar no se puede contestar aquí
+  const known = r?.input && typeof r.input === 'object' && !Array.isArray(r.input)
+  if (!known || (r.kind === 'question' && !isAsking(r.input.questions))) return
   const a = r.app ? appOf(r) : appOfId(r.session), st = state[a]
   if (st.notices.some(n => n.id === r.id)) return
   // El hook de un hijo puede llegar antes de su sesión. El permiso sigue

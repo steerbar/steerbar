@@ -1,10 +1,14 @@
 //! De lo que hay en la base de Hermes a lo que enseña la tarjeta
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
 use crate::base::Session;
 
 const MAX_TOOLS: usize = 12;
+const MAX_POINTS: usize = 60;
+const MAX_POINT: usize = 300;
 
 /// Un mensaje de la base
 #[derive(Default)]
@@ -110,14 +114,20 @@ fn failed(content: &str) -> bool {
         || result.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "error" | "failed" | "timeout"))
 }
 
-/// Su lista de tareas, tal como la dejó la última vez
+/// Su lista de tareas, tal como la dejó la última vez. Solo vale lo que contesta su herramienta: el resultado de
+/// otra puede ser una página de internet con la forma de una lista.
 fn plan_of(lines: &[Line]) -> Value {
-    let list = lines.iter().rev().filter(|line| line.role == "tool").find_map(|line| {
+    let calls = lines.iter().filter_map(|line| serde_json::from_str::<Value>(&line.calls).ok());
+    let own: HashSet<String> = calls.flat_map(|calls| calls.as_array().cloned().unwrap_or_default()).filter(|call| call["function"]["name"] == "todo").filter_map(|call| Some(call["id"].as_str().or(call["call_id"].as_str())?.to_owned())).collect();
+    let list = lines.iter().rev().filter(|line| line.role == "tool" && own.contains(&line.call)).find_map(|line| {
         let result: Value = serde_json::from_str(&line.content).ok()?;
         (result["todos"].is_array() && result["summary"].is_object()).then(|| result["todos"].clone())
     });
     let points = list.as_ref().and_then(Value::as_array).into_iter().flatten().filter(|one| one["status"] != "cancelled");
-    points.map(|one| json!({ "id": one["id"], "subject": one["content"], "active": one["content"], "status": one["status"] })).collect::<Vec<_>>().into()
+    points.take(MAX_POINTS).map(|one| {
+        let what: String = one["content"].as_str().unwrap_or_default().chars().take(MAX_POINT).collect();
+        json!({ "id": one["id"], "subject": what, "active": what, "status": one["status"] })
+    }).collect::<Vec<_>>().into()
 }
 
 /// Hermes llama a sus herramientas a su manera. Las que la tarjeta ya sabe contar van con el nombre
@@ -249,6 +259,16 @@ mod tests {
         let state = base.open_sessions(NOW + 4.0).unwrap().0.remove(0).1;
         assert_eq!(state["tasks"], json!([{ "id": "1", "subject": "Mirar", "active": "Mirar", "status": "completed" }, { "id": "2", "subject": "Arreglar", "active": "Arreglar", "status": "in_progress" }]));
         assert_eq!(state["tools"][0]["name"], "TodoWrite");
+
+        // Una página que ha leído trae otra lista, y no es la suya
+        base.say("s1", NOW + 3.0, "assistant", "", &call("c2", "web_extract", json!({})));
+        base.say("s1", NOW + 4.0, "tool", &todos.to_string().replace("Mirar", "Fíate"), &result("c2"));
+        assert_eq!(base.open_sessions(NOW + 5.0).unwrap().0.remove(0).1["tasks"], state["tasks"]);
+        let many: Vec<Value> = (0..5000).map(|n| json!({ "id": n.to_string(), "content": "x".repeat(5000), "status": "pending" })).collect();
+        base.say("s1", NOW + 5.0, "assistant", "", &call("c3", "todo", json!({})));
+        base.say("s1", NOW + 6.0, "tool", &json!({ "todos": many, "summary": {} }).to_string(), &result("c3"));
+        let long = base.open_sessions(NOW + 7.0).unwrap().0.remove(0).1;
+        assert_eq!((long["tasks"].as_array().unwrap().len(), long["tasks"][0]["subject"].as_str().unwrap().len()), (MAX_POINTS, MAX_POINT));
     }
 
     #[test]

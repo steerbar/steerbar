@@ -16,9 +16,9 @@ function setAddons(news) {
   skin = addons.skin
 }
 
-async function askAddons(action, id = '') {
+async function askAddons(action, id = '', print = undefined) {
   if (action !== 'list') { pluginBusy = id; addonError = ''; refresh() }
-  const r = await api('/ui/addons', { action, id })
+  const r = await api('/ui/addons', { action, id, print })
   if (action !== 'list') pluginBusy = ''
   if (r.ok) setAddons(r)
   else if (action !== 'list') addonError = r.reason
@@ -94,7 +94,7 @@ panels.plugin = {
     const x = pluginOf(pluginShown), back = button(tr('plugins.all'), 'link', () => openPanel('plugins'))
     if (!x) return [el('p', 'muted', tr('plugins.gone')), back]
     const rows = [], busy = pluginBusy === x.id, tells = textOf(x, 'description')
-    const act = (text, look, action) => { const b = button(busy ? tr('common.wait') : text, look, () => askAddons(action, x.id)); b.disabled = busy; return b }
+    const act = (text, look, action) => { const b = button(busy ? tr('common.wait') : text, look, () => askAddons(action, x.id, x.print)); b.disabled = busy; return b }
     if (tells) rows.push(el('p', 'tells', tells))
     if (x.state === 'wrong') return [...rows, el('p', 'hint error', explain(x.problem)), el('p', 'hint', tr('plugins.fix')), back]
 

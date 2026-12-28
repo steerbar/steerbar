@@ -48,27 +48,27 @@ function applyLanguage(choice) {
 // La muestra y el núcleo sin ventana se usan también en la web y en las pruebas en español.
 applyLanguage('es')
 
-// Las versiones actuales del núcleo mandan el motivo en español. Se reconocen solo
-// sus errores, sin cambiar el protocolo ni buscar coincidencias en las conversaciones.
-const reasons = new Map(), detailedReasons = []
+// El núcleo manda el motivo en español y con sus datos ya puestos. Cada texto `error.…` sirve de molde: se
+// reconoce el suyo y se le sacan los datos, para ponerlos en el otro idioma. Se reconocen solo sus errores,
+// sin cambiar el protocolo ni buscar coincidencias en las conversaciones.
+const reasons = new Map(), molds = []
+// Un nombre entre comillas acaba donde se cierran. Si no, «tema.json»: «fondo» no vale sería un solo nombre
+const slot = (name, before) => name === 'app' ? '(ChatGPT|Claude)' : before.endsWith('«') ? '([^»]*)' : '(.*?)'
 for (const [id, source] of Object.entries(catalogs.es.messages)) {
   if (!id.startsWith('error.')) continue
-  if (source.includes('{app}')) {
-    for (const app of ['ChatGPT', 'Claude']) reasons.set(source.replace('{app}', app), { id, app })
-  } else if (source.includes('{detail}')) {
-    const [start, end] = source.split('{detail}')
-    detailedReasons.push({ id, start, end })
-  } else reasons.set(source, { id })
+  const parts = source.split(/\{(\w+)\}/)      // un trozo de texto, un hueco, otro trozo…
+  if (parts.length === 1) { reasons.set(source, id); continue }
+  const shape = parts.map((part, i) => i % 2 ? slot(part, parts[i - 1]) : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('')
+  molds.push({ id, names: parts.filter((_, i) => i % 2), shape: new RegExp('^' + shape + '$', 's') })
 }
 
 function explain(reason) {
   if (locale === 'es' || !reason || typeof reason !== 'string') return reason
-  const known = reasons.get(reason)
-  if (known) return tr(known.id, known)
-  for (const { id, start, end } of detailedReasons) {
-    if (!reason.startsWith(start) || !reason.endsWith(end)) continue
-    const detail = reason.slice(start.length, reason.length - end.length)
-    return tr(id, { detail: explain(detail) })      // un motivo puede llevar otro dentro
+  if (reasons.has(reason)) return tr(reasons.get(reason))
+  for (const { id, names, shape } of molds) {
+    const found = shape.exec(reason)
+    // En `detail`, un motivo puede llevar otro dentro
+    if (found) return tr(id, Object.fromEntries(names.map((name, i) => [name, name === 'detail' ? explain(found[i + 1]) : found[i + 1]])))
   }
   return reason
 }

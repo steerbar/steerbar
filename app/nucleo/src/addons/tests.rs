@@ -4,6 +4,9 @@ use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::Shell;
+use crate::voice::Voice;
+use crate::web::App;
 
 /// Hace de plugin. Solo cuando lo abre otra prueba, que le dice cómo portarse.
 #[test]
@@ -25,12 +28,17 @@ fn plugin_de_mentira() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    if !is("eco") && !is("oye") {
+    if !is("eco") && !is("oye") && !is("idiomas") {
         return;
     }
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+    for (count, line) in std::io::stdin().lock().lines().map_while(Result::ok).enumerate() {
         let news: Value = serde_json::from_str(&line).unwrap();
         match news["type"].as_str().unwrap() {
+            // Qué línea es, qué dice, y quién la ha leído: si lo cerraran y lo volvieran a abrir, sería otro
+            "hello" | "language" if is("idiomas") => {
+                say(json!({ "type": "session", "id": "1", "set": { "title": format!("{} {} {}", count + 1, news["type"].as_str().unwrap(), news["language"].as_str().unwrap()), "model": std::process::id().to_string() } }));
+            }
+            "message" if is("idiomas") => std::process::exit(3),
             "hello" if is("eco") => {
                 say(json!({ "type": "session", "id": "1", "set": { "app": "claude", "name": "Primera", "status": "busy" }, "said": format!("api {}", news["api"]) }));
                 say(json!({ "type": "ask", "session": "1", "id": "p1", "request": { "kind": "permission", "tool": "Bash", "input": { "command": "ls" } } }));
@@ -63,7 +71,7 @@ impl Drop for Place {
 }
 
 fn wish(action: &str, id: &str) -> Wish {
-    Wish { action: action.into(), id: id.into() }
+    Wish { action: action.into(), id: id.into(), print: None }
 }
 
 fn manifest(how: &str) -> Value {
@@ -162,6 +170,39 @@ fn si_su_carpeta_cambia_hay_que_volver_a_darlo_por_bueno() {
 }
 
 #[test]
+fn se_enciende_lo_que_se_ha_visto_y_no_otra_cosa() {
+    let p = place("visto", "eco");
+    let seen = Wish { print: p.one()["print"].as_str().map(str::to_owned), ..wish("on", "eco") };
+    fs::write(p.home.join("plugins/eco/nuevo.txt"), "algo").unwrap();
+    assert!(p.addons.wish(&seen).unwrap_err().contains("ha cambiado"));
+    assert_eq!((&p.one()["on"], &p.one()["state"]), (&json!(false), &json!("off")));
+    let seen = Wish { print: p.one()["print"].as_str().map(str::to_owned), ..wish("on", "eco") };
+    p.addons.wish(&seen).unwrap();
+    p.until("ahora sí", |p| p.one()["state"] == "on");
+}
+
+#[test]
+fn si_cambia_mientras_se_vuelve_a_abrir_ya_no_se_abre() {
+    let p = place("cambia-al-caer", "se-cae");
+    let folder = p.home.join("plugins/eco");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("se ha caído", |p| p.one()["state"] == "again");
+    fs::write(folder.join("nuevo.txt"), "algo").unwrap();
+    p.until("lo deja", |p| p.one()["state"] == "broken");
+    assert!(p.one()["problem"].as_str().unwrap().contains("ha cambiado"), "{}", p.one());
+}
+
+#[test]
+fn los_encendidos_con_la_huella_de_antes_siguen_encendidos() {
+    let p = place("huella-vieja", "eco");
+    let old = manifest::quick_print_of(&p.home.join("plugins/eco")).unwrap();
+    fs::write(p.home.join(FILE), json!({ "on": { "eco": old } }).to_string()).unwrap();
+    p.addons.start();
+    p.until("se abre solo", |p| p.session("eco:1")["online"] == true);
+    assert_eq!(p.one()["changed"], false);
+}
+
+#[test]
 fn quien_lo_instala_puede_dejarlo_encendido() {
     let p = place("instalado", "eco");
     fs::write(p.home.join(FILE), json!({ "on": { "eco": "", "otro": "" } }).to_string()).unwrap();
@@ -216,6 +257,50 @@ fn quien_escucha_oye_a_los_demas_y_no_a_si_mismo() {
     p.until("oye lo nuevo", |p| heard(p).contains("después"));
     std::thread::sleep(Duration::from_millis(100));
     assert!(!heard(&p).contains("eco:"), "se ha oído a sí mismo: {}", heard(&p));
+}
+
+#[test]
+fn cada_plugin_sabe_en_que_idioma_esta_la_tarjeta_aunque_cambie() {
+    let p = place("idiomas", "idiomas");
+    let heard = |p: &Place| p.session("eco:1")["set"]["title"].as_str().unwrap_or_default().to_owned();
+    let who = |p: &Place| p.session("eco:1")["set"]["model"].clone();
+    p.addons.set_language("en");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("va en el saludo", |p| heard(p) == "1 hello en");
+    let first = who(&p);
+
+    p.addons.set_language("en");
+    p.addons.set_language("es");
+    p.until("se entera del cambio, y solo de los cambios", |p| heard(p) == "2 language es");
+    assert_eq!(who(&p), first, "es el mismo programa: no se ha cerrado");
+
+    // Se cae: al volver a abrirse, el saludo lleva el de ahora
+    p.hub.send("eco:1", "m1", "cáete").unwrap();
+    p.until("vuelve en el de ahora", |p| heard(p) == "1 hello es");
+    assert_ne!(who(&p), first);
+}
+
+#[test]
+fn el_idioma_lo_dice_la_ventana_al_dar_o_guardar_las_preferencias() {
+    let p = place("ventana", "idiomas");
+    // Contesta como la de verdad: lo guardado, y el idioma ya decidido
+    let shell: Shell = Box::new(|order| match (order["action"].as_str(), order["value"]["language"].as_str()) {
+        (Some("preferences"), None | Some("auto")) => Ok(json!({ "value": order["value"], "systemLanguage": "en", "language": "en" })),
+        (Some("preferences"), Some(chosen)) => Ok(json!({ "value": order["value"], "systemLanguage": "en", "language": chosen })),
+        _ => Ok(json!({})),
+    });
+    let app = App { hub: p.hub.clone(), addons: p.addons.clone(), voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
+    let now = || p.addons.language.lock().unwrap().clone();
+    assert_eq!(now(), "es", "sin ventana, la tarjeta sale en español");
+    for (order, language) in [
+        (json!({ "action": "preferences" }), "en"),
+        (json!({ "action": "preferences", "value": { "language": "es" } }), "es"),
+        (json!({ "action": "where" }), "es"),
+        (json!({ "action": "preferences", "value": { "language": "auto" } }), "en"),
+    ] {
+        assert!(app.order(order.clone()).unwrap().is_ok());
+        assert_eq!(now(), language, "{order}");
+    }
 }
 
 #[test]

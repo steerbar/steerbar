@@ -20,24 +20,28 @@ const ALSO = {
   run_in_background: 'permission.run_in_background',
   dangerouslyDisableSandbox: 'permission.dangerouslyDisableSandbox',
 }
+/* De qué herramienta es cada una. En otra, con el mismo nombre puede querer decir cualquier cosa */
+const OF = { replace_all: ['Edit'], run_in_background: ['Bash', 'PowerShell'], dangerouslyDisableSandbox: ['Bash', 'PowerShell'] }
+const switches = (tool, i) => Object.keys(ALSO).filter(k => OF[k].includes(tool) && typeof i[k] === 'boolean')
 
 /* Un carácter puede no verse, o dar la vuelta a lo que se lee: con ellos, un comando parece otro.
-   Se marcan por su número. Los saltos de línea y los emojis que van unidos son lo de siempre. */
-const UNSEEN = /\r\n|\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?\u200d|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/gu
-const usual = c => c === '\n' || c === '\t' || c === '\r\n' || /.\u200d/u.test(c)
-const plainly = text => String(text ?? '').replace(UNSEEN, c => usual(c) ? c : '‹U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '›')
+   Se marcan por su número. Los saltos de línea y los emojis son lo de siempre. */
+const UNSEEN = /\r\n|\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?\u200d|\p{Extended_Pictographic}\ufe0f|[0-9#*]\ufe0f\u20e3|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/gu
+const written = value => typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 1)
+const plainly = value => written(value ?? '').replace(UNSEEN, c => c === '\r\n' ? '\n' : c === '\n' || c === '\t' || [...c].length > 1 ? c : '‹U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '›')
 
-/* Lo que en un permiso ya se dice encima, y lo que en cada herramienta no cambia qué hace */
-const TOLD = ['description', ...Object.keys(ALSO)], SHELL = [...TOLD, 'timeout']
-const EXTRA = { Bash: SHELL, PowerShell: SHELL, WebFetch: ['prompt'], Edit: ['replace_all'] }
+/* Lo que en cada herramienta no cambia qué hace */
+const EXTRA = { Bash: { timeout: 'number' }, PowerShell: { timeout: 'number' }, WebFetch: { prompt: 'string' } }
 const about = i => typeof i.description === 'string' ? i.description : ''
 
 /* Lo que se va a aprobar se enseña entero, no un resumen. Si una herramienta lleva algo más que lo
    que aquí se conoce, también sale: en qué ordenador se ejecuta importa tanto como el comando.
    Con `above` va en un permiso, debajo de su explicación. */
 function commandBox({ tool, input: i, kind }, above = false) {
-  const box = el('div', 'cmd' + (kind === 'plan' ? ' words plan' : '')), told = new Set([...(above ? TOLD : []), ...(EXTRA[tool] ?? [])])
-  if (i.description && !about(i)) told.delete('description')
+  const box = el('div', 'cmd' + (kind === 'plan' ? ' words plan' : '')), told = new Set(switches(tool, i))
+  for (const [name, type] of Object.entries(EXTRA[tool] ?? {})) if (typeof i[name] === type) told.add(name)
+  // La descripción ya se dice encima
+  if (about(i) && (above || tool === 'Bash' || tool === 'PowerShell')) told.add('description')
   const say = name => { told.add(name); return plainly(i[name]) }
   // En un permiso todo se enseña tal como llega; en un paso de Codex, cuántos archivos más ha tocado
   const target = () => {
@@ -47,13 +51,14 @@ function commandBox({ tool, input: i, kind }, above = false) {
     return i.more ? tr('tool.more', { file: path, count: i.more }) : path || tr('tool.files')
   }
   const lines = (name, cls) => { for (const line of say(name).split('\n')) box.append(el('div', cls, (cls === 'out' ? '− ' : '+ ') + line)) }
-  if (kind === 'plan') { box.append(rich(say('plan'))); return box }
-  if (tool === 'Edit') { box.append(el('b', '', target())); lines('old_string', 'out'); lines('new_string', 'in') }
+  if (kind === 'plan') { box.append(rich(say('plan'), true)); if (Array.isArray(i.allowedPrompts) && i.allowedPrompts.every(x => typeof x?.prompt === 'string' && x.prompt)) told.add('allowedPrompts') }
+  else if (tool === 'Edit') { box.append(el('b', '', target())); lines('old_string', 'out'); lines('new_string', 'in') }
   else if (tool === 'Write') { box.append(el('b', '', target())); lines('content', 'in') }
   else if (tool === 'WebFetch') box.append(say('url'))
-  else if (i.command != null) box.append(say('command'))
-  const rest = Object.entries(i).filter(([k]) => !told.has(k)).map(([k, v]) => plainly(k + ': ' + (typeof v === 'string' ? v : JSON.stringify(v, null, 1))))
-  if (rest.length) box.append((box.firstChild ? '\n\n' : '') + rest.join('\n'))
+  else if (i.command != null) box.append(...unbroken(say('command')))
+  const rest = Object.entries(i).filter(([k]) => !told.has(k)).map(([k, v]) => plainly(k + ': ' + written(v)))
+  if (rest.length && kind === 'plan') box.append(el('pre', '', rest.join('\n')))
+  else if (rest.length) box.append((box.firstChild ? '\n\n' : '') + rest.join('\n'))
   return box
 }
 
@@ -67,13 +72,14 @@ function heading(n, text, count = '') {
 function permissionBox(n) {
   const r = n.request, plan = r.kind === 'plan', box = el('div'), buttons = el('div', 'acts')
   // «Siempre» guarda una regla: se ve cuál desde el principio y hay que mantenerlo pulsado
-  const rules = plan ? [] : (r.rules ?? []).map(x => x.toolName + (x.ruleContent ? '(' + x.ruleContent + ')' : ''))
-  const from = mcp(r.tool)?.[1].replaceAll('_', ' '), tool = plan || Object.hasOwn(ASKS, r.tool) ? '' : brief(r.tool, r.input)
-  const what = plan ? tr('status.plan') : Object.hasOwn(ASKS, r.tool) ? tr(ASKS[r.tool]) : tr('permission.use', { tool })
+  const rules = plan || !Array.isArray(r.rules) ? [] : r.rules.map(x => x.toolName + (x.ruleContent ? '(' + x.ruleContent + ')' : ''))
+  // De una herramienta de fuera se dice su nombre de verdad: el resumen de `brief` es para mirar, no para aprobar
+  const [, from, own] = mcp(r.tool) ?? []
+  const what = plan ? tr('status.plan') : Object.hasOwn(ASKS, r.tool) ? tr(ASKS[r.tool]) : tr('permission.use', { tool: own ?? r.tool })
   box.append(...heading(n, plainly(what)))
-  if (from && !tool?.endsWith('(' + from + ')')) box.append(el('p', 'about', tr('permission.source', { name: plainly(from) })))
+  if (from) box.append(el('p', 'about', tr('permission.source', { name: plainly(from) })))
   if (!plan && about(r.input)) box.append(el('p', 'about', plainly(about(r.input))))
-  for (const k in ALSO) if (r.input[k]) box.append(el('p', 'about', tr(ALSO[k])))
+  for (const k of switches(r.tool, r.input)) if (r.input[k]) box.append(el('p', 'about', tr(ALSO[k])))
   // Con un plan, Claude puede pedir de paso que luego no le haga falta preguntar por algunas cosas
   const later = plan && Array.isArray(r.input.allowedPrompts) ? r.input.allowedPrompts.map(x => plainly(x?.prompt)).filter(Boolean) : []
   if (later.length) box.append(el('p', 'about', tr('permission.later', { list: later.join(', ') })))
@@ -171,7 +177,7 @@ function nothing(s) {
   if (devices && !connected().length) return [tr('empty.welcome'), tr('empty.detect'), tr('empty.setup'), preferences.welcomed ? 'add' : 'setup']
   if ((viewOf(app).mode || viewOf(app).project) && state[app].pinned !== NEW) return [tr('empty.filtered'), tr('empty.filter'), tr('empty.view'), 'sessions']
   if (state[app].pinned === NEW && expected?.app === app) return [tr('empty.begin'), tr('empty.sending', { name })]
-  if (state[app].pinned === NEW) return [tr('empty.new'), !own ? tr('empty.write') : id === 'chatgpt' ? tr('empty.chat') : tr('empty.claude')]
+  if (state[app].pinned === NEW) return [tr('empty.new'), !own ? tr('empty.write') : id === 'chatgpt' ? tr('empty.chat') : tr(onlyTerminal() ? 'empty.claudeTerminal' : 'empty.claude')]
   if (ofApp(app).some(s => hiddenTabs.has(app + keyOf(s)))) return [tr('empty.hidden'), tr('empty.restore'), tr('empty.view'), 'sessions']
   if (!own) return idleAgent(app)
   if (id === 'chatgpt') return [tr('empty.noChats'), tr('empty.startChat')]
@@ -399,7 +405,7 @@ function render() {
   landing = null
   for (const n of st.notices) if (n.from) n.from = null
   if (note?.message && !none) drawSent(msg.lastElementChild.firstElementChild, note)
-  const more = top && !(top.request?.input.questions?.length > 1) && msg.lastElementChild.querySelector('.more'), waiting = st.notices.filter(n => needsReply(n) && !n.later && !n.separate).length, turn = waiting > 1 ? tr('question.step', { step: 1, total: waiting }) : ''
+  const more = top && !(top.request?.input?.questions?.length > 1) && msg.lastElementChild.querySelector('.more'), waiting = st.notices.filter(n => needsReply(n) && !n.later && !n.separate).length, turn = waiting > 1 ? tr('question.step', { step: 1, total: waiting }) : ''
   if (more && more.textContent !== turn) more.textContent = turn
 
   /* El borde se enciende si espera algo de ti o si ha terminado. La luz solo da la vuelta si no

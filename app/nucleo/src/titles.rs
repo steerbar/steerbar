@@ -2,7 +2,8 @@
 //! donde lo guarda cada programa. Solo se lee:
 //!
 //! - la app de escritorio, en un archivo por conversación dentro de su carpeta de datos;
-//! - Claude Code, en la propia transcripción, en líneas `custom-title` y `ai-title`.
+//! - Claude Code, en la propia transcripción, en líneas `custom-title` y `ai-title`. El que enseña
+//!   ahora mismo su terminal lo trae `terminal.rs`.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -68,12 +69,13 @@ impl Titles {
         }
     }
 
-    /// Cómo se llama una conversación, y si el nombre es el de la app de escritorio
-    pub fn of(&mut self, session: &str, transcript: &str) -> Option<(String, bool)> {
+    /// Cómo se llama una conversación, y si el nombre es el de la app de escritorio. `shown` es el que
+    /// enseña su terminal.
+    pub fn of(&mut self, session: &str, transcript: &str, shown: Option<&str>) -> Option<(String, bool)> {
         let desktop = self.desktop.values().filter(|c| c.session == session && !c.title.is_empty()).max_by_key(|c| c.changed);
         match desktop {
             Some(card) => Some((card.title.clone(), true)),
-            None => self.read_transcript(Path::new(transcript)).map(|title| (title, false)),
+            None => shown.map(str::to_owned).or_else(|| self.read_transcript(Path::new(transcript))).map(|title| (title, false)),
         }
     }
 
@@ -152,13 +154,14 @@ mod tests {
         let mut titles = Titles::default();
         titles.scan(&base, 3);
         assert_eq!(titles.desktop.len(), 1);
-        assert_eq!(titles.of("s1", transcript.to_str().unwrap()), Some(("Dos".into(), false)));
-        assert_eq!(titles.of("otra", "/no/existe.jsonl"), None);
+        assert_eq!(titles.of("s1", transcript.to_str().unwrap(), None), Some(("Dos".into(), false)));
+        assert_eq!(titles.of("s1", transcript.to_str().unwrap(), Some("Tres")), Some(("Tres".into(), false)));
+        assert_eq!(titles.of("otra", "/no/existe.jsonl", None), None);
 
         fs::write(store.join("local_1.json"), card("TallerRopa: gafas y rueda")).unwrap();
         File::options().write(true).open(store.join("local_1.json")).unwrap().set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
         titles.scan(&base, 3);
-        assert_eq!(titles.of("s1", transcript.to_str().unwrap()), Some(("TallerRopa: gafas y rueda".into(), true)));
+        assert_eq!(titles.of("s1", transcript.to_str().unwrap(), Some("Tres")), Some(("TallerRopa: gafas y rueda".into(), true)));
         assert_eq!(title_in(&[row("custom-title", "customTitle", "Mío"), row("ai-title", "aiTitle", "Suyo")].join("\n")), Some("Mío".into()));
         assert_eq!(title_in(r#"{"type":"user","text":"un \"ai-title\" que no lo es"}"#), None);
         fs::remove_dir_all(base).unwrap();

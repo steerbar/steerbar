@@ -20,7 +20,7 @@ function drawFace() {
     }
   })
   for (const s of sessions.values()) {
-    if (!s.online || s.stale) continue
+    if (!s.online || s.stale || !attended(s)) continue
     const a = appOf(s)
     if (s.status === 'waiting' && !asking(s)) offer(s.waitingFor === 'input needed' ? 'question' : 'permission', a)
     if (s.status === 'busy') offer(s.pace?.phase === 'think' ? 'thinking' : 'working', a)
@@ -33,10 +33,14 @@ function drawFace() {
   if (face.title !== label) face.title = face.ariaLabel = label
 }
 
-/* El título que le ha puesto Claude. Mientras no lo tenga, el proyecto; y sin proyecto, tu
-   primer mensaje. */
+/* El título que le ha puesto Claude. Mientras no lo tenga, tu primer mensaje: el proyecto es el mismo
+   en todas las terminales abiertas en él, y con él no se distinguen. */
 const scratch = s => /^scratch-\d{4}-/.test(s.project)
 const called = s => preferences.aliases.get(sessionRef(s)) || originalName(s)
+
+/* Las que lanza un programa (`claude -p`) no son una ventana tuya: no tienen pestaña ni avisan. Siguen
+   en la lista, y salen si te piden algo. */
+const attended = s => !s.auto || awaits(s)
 
 /* El permiso o la pregunta que la tiene parada */
 const asking = s => state[appOf(s)].notices.find(n => needsReply(n) && n.session === s.id && !n.request?.loose && !n.separate)
@@ -73,8 +77,8 @@ function statusOf(s) {
 const USAGE_TTL = 600000
 function limits(a) {
   const all = ofApp(a), now = Date.now(), at = s => s.limitsAt ?? 0, best = new Map()
-  // Lo que se habla en el chat normal de ChatGPT no cuenta para los límites de Codex
-  const worked = Math.max(0, ...all.filter(s => s.app !== 'chatgpt' || !s.id.startsWith('ventana-')).map(s => (s.turn ? s.turn.end || now : 0)))
+  // Lo que se habla en el chat normal de ChatGPT no cuenta para los límites de Codex; lo de Codex en la nube, sí
+  const worked = Math.max(0, ...all.filter(s => s.app !== 'chatgpt' || s.cloud || !s.id.startsWith('ventana-')).map(s => (s.turn ? s.turn.end || now : 0)))
   for (const s of [...all, usage[APPS[a].id]].filter(s => s?.limits?.length).sort((x, y) => at(y) - at(x))) for (const l of s.limits) {
     if (l.resetsAt ? new Date(l.resetsAt) < now : now - at(s) > USAGE_TTL) continue
     const known = best.get(l.kind)

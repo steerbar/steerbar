@@ -174,7 +174,7 @@ await app.ask('1', { kind: 'question', input: { questions: [{ question: 'What do
 await app.ask('1', { kind: 'plan', input: { plan: '## The plan\n1. Read the map\n2. Move the icon' } })
 ```
 
-If it gets settled somewhere else, say so with `app.closed(id)`. The `id` is the third argument of `ask`.
+If it gets settled somewhere else, say so with `app.closed(id)`. The `id` is the third argument of `ask`. If you set it yourself, don’t reuse one you’ve already used.
 
 ### Screenshots and account usage
 
@@ -207,13 +207,31 @@ A conversation brings the same things an agent reports, plus `id`, `app` (whose 
 
 **Listening isn’t giving orders:** from here you can’t answer a permission request or write to an agent that isn’t yours.
 
+## In the card’s language
+
+What your plugin reports is read on the card, next to everything else. `app.language` tells you which language the card is in: the one the person has chosen in **Options** or, if it’s set to automatic, the one Windows uses. The plugin’s own name and description are translated separately, in `translations`, inside `steerbar.json`.
+
+```js
+const texts = { en: 'Nothing to do', es: 'Nada pendiente' }
+const show = () => app.session('1', { name: texts[app.language] ?? texts.en })
+
+show()
+app.on('language', show)     // it has changed: report it again
+```
+
+It’s a code, such as `es`, `en` or `pt-BR`. Today the card comes in Spanish and English, but more will come: decide which one you use when you don’t have theirs.
+
+**Changing the language doesn’t close your plugin or start it over**: it carries on with whatever it was doing. You get the `language` event, and `app.language` already has the new one. What you had reported stays as it was until you report it again.
+
+In Python they have the same names. In Rust it’s `app.language()`, and the change arrives with the rest of the news, in `News::Heard`. Up to version 1.0.1, Steerbar always says `es`.
+
 ## Good manners
 
 - **Keep your own things in `app.data`**, never in the plugin’s folder. If that folder changes, Steerbar asks the person to approve it again.
 - **Finish when the input closes.** The kit files already do. After three seconds, Steerbar closes your program.
 - **Don’t keep the computer busy when nothing is happening.** Look at the files that change, not at all of them every second.
 - **Don’t write to standard output**: that’s where you talk to each other. `console.log` and `print` already go to your log.
-- There are limits so that a plugin can’t ruin the card: 64 conversations, 120 lines per second and 8 MB per line.
+- There are limits so that a plugin can’t ruin the card: 64 conversations, 120 lines per second and 8 MB per line. Its folder can have up to 4000 files and 512 MB, its `steerbar.json` can take up 128 KB, and no link can lead outside the folder.
 
 ## When something doesn’t work
 
@@ -230,7 +248,7 @@ A conversation brings the same things an agent reports, plus `id`, `app` (whose 
 
 ## Without the kit: what they say to each other
 
-Steerbar opens the program in the plugin’s folder, with no window and with lower priority than whatever you have on screen. They talk through standard input and output, with **one line of JSON for each thing**. That way you can make a plugin in any language.
+Steerbar opens the program in the plugin’s folder, with no window and with lower priority than whatever you have on screen. They talk through standard input and output, with **one line of JSON for each thing**. Each line ends in `\n` and nothing else: inside a text there can be other line breaks, such as U+2028. That way you can make a plugin in any language.
 
 What your program says:
 
@@ -238,7 +256,7 @@ What your program says:
 | --- | --- |
 | `{"type":"session","id":"1","set":{…},"said":"…"}` | How a conversation is going. In `set`, only what has changed |
 | `{"type":"bye","id":"1"}` | It has closed |
-| `{"type":"ask","session":"1","id":"p1","request":{…}}` | It asks for permission or asks a question |
+| `{"type":"ask","session":"1","id":"p1","request":{…}}` | It asks for permission or asks a question. Don’t reuse an `id` you’ve already used, not even if your program is opened again |
 | `{"type":"closed","id":"p1","by":"app"}` | That’s already settled. `by` is `steerbar` if you’ve acted on the answer from the card |
 | `{"type":"result","session":"1","id":"m1","status":"delivered"}` | What happened to a message: `queued`, `delivered` or `refused`, with a `reason` |
 | `{"type":"image","session":"1","id":"i1","mime":"image/png","tool":"…","data":"…"}` | A screenshot, in base64 |
@@ -248,11 +266,14 @@ What Steerbar says to it:
 
 | Line | What it means |
 | --- | --- |
-| `{"type":"hello","api":1,"version":"…","language":"es","data":"…"}` | The first line. `data` is the folder where it can keep its own things |
+| `{"type":"hello","api":1,"version":"…","language":"en","data":"…"}` | The first line. `language` is the language the card is in, and `data` is the folder where it can keep its own things |
+| `{"type":"language","language":"es"}` | Someone has changed the card’s language. The program stays open, and it isn’t greeted again |
 | `{"type":"message","session":"1","id":"m1","text":"…"}` | Someone has written to it. It answers with `result` |
 | `{"type":"new","id":"m2","text":"…"}` | Someone wants to start a conversation. It answers with `result` and the `session` you’ve given it |
 | `{"type":"answer","session":"1","request":"p1","answer":{…}}` | The answer to what it asked for. It confirms with `closed` |
 | `now`, `session`, `text`, `gone`, `request`, `closed` | What the others are doing, if it listens. `now` brings the current state; the others, each change |
+
+New kinds of lines may arrive over time. **Skip the ones you don’t know.**
 
 ## The ones that come with Steerbar
 

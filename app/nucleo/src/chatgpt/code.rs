@@ -14,8 +14,9 @@ pub struct Call {
 
 /// Las herramientas que llama un programa, en el orden en que aparecen
 pub fn calls(source: &str) -> Vec<Call> {
-    let names = Cell::new(NAMES);
-    let mut reader = Reader { source, at: 0, depth: 0, names: &names };
+    let source = &source[..source.floor_char_boundary(LONGEST)];
+    let (names, work) = (Cell::new(NAMES), Cell::new((source.len() * 64).max(1 << 22)));
+    let mut reader = Reader { source, at: 0, depth: 0, names: &names, work: &work };
     let mut found = Vec::new();
     while let Some(c) = reader.peek() {
         if reader.skip_quoted() {
@@ -36,11 +37,70 @@ pub fn calls(source: &str) -> Vec<Call> {
     found
 }
 
+/// Si nombra `sky`, con lo que maneja el ordenador: `await sky.click({ … })`. También se le puede llamar de otras
+/// maneras, como `const { click } = sky`, así que basta con que lo nombre. Lo que escribe en la terminal o en un
+/// archivo no es suyo: ahí solo cuenta si lo llama, que `rg sky` no mueve el ratón.
+pub fn drives(source: &str) -> bool {
+    if !names_sky(source) {
+        return false;
+    }
+    let (names, work) = (Cell::new(NAMES), Cell::new((source.len() * 64).max(1 << 22)));
+    let mut reader = Reader { source, at: 0, depth: 0, names: &names, work: &work };
+    // Hasta dónde llega lo que le pasa a la terminal
+    let mut typed = 0;
+    while let Some(c) = reader.peek() {
+        let from = reader.at;
+        if reader.skip_quoted() {
+            let words = &source[from..reader.at];
+            let hole = || c == '`' && words.split("${").skip(1).any(names_sky);
+            if c != '/' && if from < typed { calls_sky(words) || hole() } else { names_sky(words) } {
+                return true;
+            }
+        } else if c.is_alphabetic() || c == '_' || c == '$' {
+            match reader.word() {
+                "sky" => return true,
+                "tools" if reader.eat('.') && is_typing(reader.word()) && reader.eat('(') => {
+                    let mut input = Reader { ..reader };
+                    if input.value().is_some() {
+                        typed = input.at;
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            reader.next();
+        }
+    }
+    // Lo que no ha dado tiempo a leer
+    names_sky(&source[reader.at..])
+}
+
+/// Las que escriben en la terminal o en un archivo
+pub fn is_typing(tool: &str) -> bool {
+    matches!(tool, "exec_command" | "shell_command" | "shell" | "local_shell" | "write_stdin" | "apply_patch" | "update_plan" | "view_image")
+}
+
+fn names_sky(text: &str) -> bool {
+    let name = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    text.match_indices("sky").any(|(n, sky)| !text[..n].ends_with(name) && !text[n + sky.len()..].starts_with(name))
+}
+
+/// `sky.click(`
+pub fn calls_sky(text: &str) -> bool {
+    text.match_indices("sky.").any(|(n, sky)| {
+        let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let (before, after) = (&text[..n], &text[n + sky.len()..]);
+        after.trim_start_matches(name).starts_with('(') && after.starts_with(name) && !before.ends_with(|c| name(c) || c == '.')
+    })
+}
+
 /// Datos escritos uno dentro de otro que se siguen como mucho
 const DEEP: u8 = 24;
 /// Nombres que se siguen como mucho en un programa. Unos llevan a otros: con pocas líneas, los
 /// datos escritos enteros llenarían la memoria.
 const NAMES: u16 = 1000;
+/// Lo que se lee de un programa. Los de verdad ocupan unos pocos KB.
+const LONGEST: usize = 1 << 20;
 
 struct Reader<'a> {
     source: &'a str,
@@ -48,6 +108,9 @@ struct Reader<'a> {
     depth: u8,
     /// Los que quedan por seguir
     names: &'a Cell<u16>,
+    /// Las letras que quedan por mirar. Lo que no se entiende se vuelve a leer desde fuera, y uno hecho a
+    /// propósito podría no acabar nunca.
+    work: &'a Cell<usize>,
 }
 
 impl<'a> Reader<'a> {
@@ -56,12 +119,17 @@ impl<'a> Reader<'a> {
     }
 
     fn peek(&self) -> Option<char> {
-        self.rest().chars().next()
+        self.rest().chars().next().filter(|_| self.work.get() > 0)
+    }
+
+    fn spend(&self, letters: usize) {
+        self.work.set(self.work.get().saturating_sub(letters));
     }
 
     fn next(&mut self) -> Option<char> {
         let c = self.peek()?;
         self.at += c.len_utf8();
+        self.spend(1);
         Some(c)
     }
 
@@ -88,6 +156,7 @@ impl<'a> Reader<'a> {
                 0
             };
             self.at += blank + comment;
+            self.spend(blank + comment);
             if blank + comment == 0 {
                 return;
             }
@@ -99,6 +168,7 @@ impl<'a> Reader<'a> {
         let rest = self.rest();
         let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').unwrap_or(rest.len());
         self.at += end;
+        self.spend(end);
         &rest[..end]
     }
 
@@ -140,12 +210,19 @@ impl<'a> Reader<'a> {
             return None;
         }
         self.names.set(self.names.get().checked_sub(1)?);
+        self.peek_work(self.source.len() / 4)?;
         self.source.match_indices(name).find_map(|(at, _)| {
             let before = self.source[..at].trim_end();
             let declared = ["const", "let", "var"].iter().any(|word| before.ends_with(word)) && before.len() < at;
             let mut reader = Reader { at: at + name.len(), ..*self };
             (declared && reader.eat('=')).then(|| reader.value())?
         })
+    }
+
+    /// Buscar en todo el programa también cuesta
+    fn peek_work(&self, letters: usize) -> Option<()> {
+        self.spend(letters);
+        (self.work.get() > 0).then_some(())
     }
 
     fn object(&mut self) -> Option<Value> {
@@ -336,6 +413,34 @@ text(b.value.output);"#;
     }
 
     #[test]
+    fn sabe_si_maneja_el_ordenador() {
+        for source in [
+            "await sky.click({})", "const { click } = sky; click()", "sky['click']()", "globalThis.sky?.click()", "(0, sky.click)()",
+            "await tools.mcp__node_repl__js({ code: 'const { click } = sky; click()' })",
+            "const code = `const { click } = sky`; tools.exec_command({ cmd: 'ls' }); tools.mcp__node_repl__js({ code })",
+            "tools['mcp__node_repl__js']({ code: 'sky[\"click\"]()' }); tools.exec_command({ cmd: 'ls' })",
+            "tools.exec_command({ cmd: 'ls' }); sky['click']()",
+            "tools.exec_command({ cmd: `echo ${await sky['click']()}` })",
+            "tools.exec_command({ cmd: 'x', then: sky })",
+            "tools.exec_command({ cmd: \"node -e 'sky.click()'\" })",
+        ] {
+            assert!(drives(source), "{source}");
+        }
+        for source in [
+            "", "whisky.beber()", "skype()", "$sky", "mi_sky.b()",
+            "await tools.exec_command({ cmd: 'rg sky src/world' })",
+            "await tools.exec_command({ cmd: \"git add assets/sky.png\", workdir: '.' })",
+            "await tools.exec_command({ cmd: `rg sky ${dir}` })",
+            "await tools.apply_patch('*** Begin Patch\\n*** Update File: sky.rs\\n+let sky = 1;\\n*** End Patch')",
+            "// el cielo, sky\nawait tools.exec_command({ cmd: 'ls' })",
+        ] {
+            assert!(!drives(source), "{source}");
+        }
+        // Lo que no se llega a leer cuenta entero
+        assert!(drives(&("tools.exec_command({ cmd: ".to_owned() + &"[".repeat(1 << 16) + " 'sky'")));
+    }
+
+    #[test]
     fn un_parentesis_suelto_en_una_lista_no_lo_deja_dando_vueltas() {
         // La expresión regular lleva uno, y descoloca las cuentas
         let source = r#"tools.exec_command({ cmd: ["bash", name.replace(/[)]/g, "")], tty: true }); tools.view_image({ path: "a.png" })"#;
@@ -349,6 +454,16 @@ text(b.value.output);"#;
         let start = std::time::Instant::now();
         assert_eq!(calls(&(names + "tools.exec_command({ cmd: v0 })")).len(), 1);
         assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn uno_enorme_hecho_a_proposito_no_tarda() {
+        let start = std::time::Instant::now();
+        let names: String = (0..2000).map(|n| format!("const n{n} = [n{}, x{n} + 1];\n", n + 1)).collect();
+        for bad in ["[".repeat(3 << 20), "{a:".repeat(1 << 20), "tools.f(".repeat(400_000), format!("{names}{}", "tools.f({ a: n0, b: (((( });".repeat(20_000)), "`${".repeat(1 << 20)] {
+            calls(&bad);
+        }
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 
     #[test]

@@ -13,6 +13,7 @@
 </p>
 
 - **Mira de reojo:** qué hace cada agente, cuánto lleva, qué le queda del plan y cuánto has gastado.
+- **Con la aplicación o en la terminal:** Claude Code sale y se contesta igual en las dos.
 - **Contesta desde ahí:** permisos con el comando entero delante, preguntas y mensajes. También con la voz, sin internet.
 - **No molesta:** no quita el foco a tu juego ni sale en tus capturas, y sigue funcionando con las ventanas tapadas.
 - **No gasta tokens** ni usa ninguna API de IA. Lo que ves se queda en tu ordenador.

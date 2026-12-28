@@ -9,17 +9,34 @@ mod win {
     use std::{env, path::PathBuf, process::Command};
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+        EnumWindows, GetClassNameW, GetWindowTextLengthW, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
     };
 
     type Window = (&'static str, isize);
+
+    /// Claude Code en una consola también se llama `claude.exe`, y Windows dice que la ventana es suya
+    fn is_console(hwnd: HWND) -> bool {
+        let mut class = [0; 64];
+        let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)]) == "ConsoleWindowClass"
+    }
+
+    /// La trae delante, si se deja
+    fn front(hwnd: HWND) -> bool {
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd) != 0
+        }
+    }
 
     // Examina solo el proceso de ventanas con título. No guarda los títulos.
     pub fn windows(desktop: &Desktop) -> [Window; 2] {
         struct Search<'a>(&'a Desktop, [Window; 2]);
         unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
             let search = unsafe { &mut *(data as *mut Search<'_>) };
-            if unsafe { IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 } {
+            if unsafe { IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 } && !is_console(hwnd) {
                 if let Some(exe) = search.0.program(hwnd as isize) {
                     for (name, found) in &mut search.1 {
                         if *found == 0 && exe.eq_ignore_ascii_case(name) {
@@ -59,22 +76,19 @@ mod win {
         json!({ "claude": has(0), "chatgpt": has(1) })
     }
 
-    pub fn open(desktop: &Desktop, provider: &str) -> Result<(), String> {
+    /// `terminal` es la ventana donde está esa sesión, si no es de la aplicación
+    pub fn open(desktop: &Desktop, provider: &str, terminal: Option<isize>) -> Result<(), String> {
         let index = match provider {
             "claude" => 0,
             "chatgpt" => 1,
             _ => return Err("Esta aplicación solo se puede observar.".into()),
         };
+        if let Some(hwnd) = terminal {
+            return if front(hwnd as HWND) { Ok(()) } else { Err("Windows no ha dejado traer esa terminal delante.".into()) };
+        }
         let hwnd = windows(desktop)[index].1 as HWND;
-        if !hwnd.is_null() {
-            unsafe {
-                if IsIconic(hwnd) != 0 {
-                    ShowWindowAsync(hwnd, SW_RESTORE);
-                }
-                if SetForegroundWindow(hwnd) != 0 {
-                    return Ok(());
-                }
-            }
+        if !hwnd.is_null() && front(hwnd) {
+            return Ok(());
         }
         let to = destination(index).ok_or("Abre la aplicación desde Inicio para que Steerbar pueda encontrarla.")?;
         let root = env::var_os("SystemRoot").ok_or("Windows no está disponible.")?;
@@ -94,6 +108,6 @@ pub fn available(_: &Desktop) -> Value {
     json!({})
 }
 #[cfg(not(windows))]
-pub fn open(_: &Desktop, _: &str) -> Result<(), String> {
+pub fn open(_: &Desktop, _: &str, _: Option<isize>) -> Result<(), String> {
     Err("Disponible en Windows.".into())
 }

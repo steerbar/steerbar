@@ -9,15 +9,17 @@ mod link;
 mod log;
 mod plugin;
 mod score;
+mod terminal;
 mod titles;
 mod voice;
 mod web;
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{io, thread};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 pub use log::note;
@@ -60,7 +62,7 @@ impl Server {
         let hub = Arc::new(hub::Hub::default());
         let addons = addons::Addons::new(hub.clone(), link::dir());
         let voice = voice::Voice::new(hub.teller());
-        let app = Arc::new(web::App { hub, addons, voice, port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default() });
+        let app = Arc::new(web::App { hub, addons, voice, port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() });
         let url = format!("http://127.0.0.1:{port}/#{}", app.ui_token);
         Ok(Self { url, app, listener })
     }
@@ -89,6 +91,8 @@ impl Server {
                 app.screen(|users| users.retain(|(session, _)| app.hub.is_online(session)));
             }
         });
+        // Antes de abrir ningún plugin: en el saludo ya se les dice en qué idioma está la tarjeta
+        self.app.order(json!({ "action": "preferences" }));
         let app = self.app.clone();
         thread::spawn(move || app.addons.start());
         let app = self.app.clone();
@@ -99,23 +103,28 @@ impl Server {
         thread::spawn(move || chat::follow(&app.hub, &chat::CHATGPT));
         let app = self.app.clone();
         thread::spawn(move || chat::follow(&app.hub, &chat::CLAUDE));
-        axum::serve(self.listener, web::router(self.app)).await
+        axum::serve(self.listener, web::router(self.app).into_make_service_with_connect_info::<SocketAddr>()).await
     }
 }
 
-/// Busca el nombre de las conversaciones abiertas y los cambios que tengan
+/// Busca las conversaciones abiertas en terminales, y el nombre de todas con los cambios que tengan
 fn follow_titles(hub: &hub::Hub) {
     let mut titles = titles::Titles::default();
+    let mut terminals = terminal::Terminals::default();
     titles.refresh();
     note(&format!("Conversaciones de la app de Claude: {}", titles.known()));
     loop {
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(1));
         let open = hub.open_sessions();
         if !open.is_empty() {
             titles.refresh();
         }
+        // El que lleva la pestaña de la terminal es el de ahora mismo. El de la app de escritorio manda.
+        let cards = terminal::cards();
+        terminals.follow(hub, &cards);
         for (session, transcript) in open {
-            if let Some((title, desktop)) = titles.of(&session, &transcript) {
+            let shown = cards.iter().find(|card| card.session_id == session).and_then(terminal::Card::title);
+            if let Some((title, desktop)) = titles.of(&session, &transcript, shown) {
                 hub.rename(&session, &title, desktop);
             }
         }

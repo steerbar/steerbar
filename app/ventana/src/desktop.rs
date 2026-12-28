@@ -11,12 +11,13 @@ pub struct Area {
 }
 
 #[cfg(windows)]
-pub use windows::{Desktop, alert};
+pub use windows::{Desktop, alert, confirm};
 
 #[cfg(windows)]
 mod windows {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::thread;
     use std::time::Duration;
@@ -31,7 +32,7 @@ mod windows {
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_H, VK_LBUTTON, VK_LWIN, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, MB_ICONERROR, MessageBoxW,
+        GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IDYES, IsWindowVisible, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
         SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
@@ -49,6 +50,11 @@ mod windows {
         text.encode_utf16().chain([0]).collect()
     }
 
+    /// Pregunta algo por encima de todo. Si solo se pulsa Intro, es que no.
+    pub fn confirm(text: &str) -> bool {
+        unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("Steerbar").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
+    }
+
     pub fn alert(text: &str) {
         unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("Steerbar").as_ptr(), MB_ICONERROR) };
     }
@@ -59,6 +65,8 @@ mod windows {
         before: AtomicIsize,
         /// Si sale en las capturas de pantalla
         captured: AtomicBool,
+        /// Los estilos que tiene que llevar y los que no
+        style: Mutex<(u32, u32)>,
     }
 
     impl Desktop {
@@ -67,7 +75,7 @@ mod windows {
         }
 
         fn of(hwnd: isize) -> Self {
-            let desktop = Self { hwnd, before: AtomicIsize::new(0), captured: AtomicBool::new(false) };
+            let desktop = Self { hwnd, before: AtomicIsize::new(0), captured: AtomicBool::new(false), style: Mutex::default() };
             // Ni en la barra de tareas ni en Alt+Tab
             desktop.restyle(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_EX_APPWINDOW);
             desktop
@@ -81,13 +89,26 @@ mod windows {
             unsafe { IsWindowVisible(self.hwnd()) != 0 }
         }
 
+        /// Dos cambios a la vez se pisarían, y el ratón podría dejar de atravesarla: quien acaba el último mira si
+        /// lo que ha puesto sigue siendo lo que toca. El cerrojo se suelta antes de ponerlo: eso espera al hilo de
+        /// la ventana, y si él estuviera esperando el cerrojo no seguiría ninguno.
         fn restyle(&self, add: u32, remove: u32) {
-            unsafe {
-                let old = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
-                let new = (old | add as isize) & !(remove as isize);
-                if new != old {
-                    SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, new);
+            let style = || self.style.lock().unwrap_or_else(|e| e.into_inner());
+            let change = |(on, off): (u32, u32)| ((on | add) & !remove, (off | remove) & !add);
+            let mut wanted = { let mut now = style(); *now = change(*now); *now };
+            loop {
+                unsafe {
+                    let old = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
+                    let new = (old | wanted.0 as isize) & !(wanted.1 as isize);
+                    if new != old {
+                        SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, new);
+                    }
                 }
+                let now = *style();
+                if now == wanted {
+                    return;
+                }
+                wanted = now;
             }
         }
 
@@ -158,6 +179,14 @@ mod windows {
                 }
             }
             self.restyle(WS_EX_NOACTIVATE, 0);
+        }
+
+        /// Suelta el foco aunque no se sepa de quién era: lo que se teclee ahora no es para Steerbar
+        pub fn let_go(&self) {
+            self.unfocus();
+            if self.is_focused() {
+                unsafe { SetForegroundWindow(GetShellWindow()) };
+            }
         }
 
         /// El dictado de Windows (Win + H) escribe donde esté el cursor
@@ -236,7 +265,7 @@ mod windows {
 
         use super::*;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DispatchMessageW, GetMessageW, IsWindowVisible, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+            CreateWindowExW, DispatchMessageW, GetMessageW, IsWindowVisible, PM_REMOVE, PeekMessageW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
         };
 
         /// Una ventana corriente con su propio hilo y su cola de mensajes, como la de otro programa
@@ -252,6 +281,44 @@ mod windows {
                 }
             });
             wait.recv().unwrap()
+        }
+
+        #[test]
+        fn cambiar_el_estilo_desde_dos_hilos_no_bloquea_ni_se_pisa() {
+            let (created, wait) = channel();
+            let (done, end) = channel();
+            let finished = done.clone();
+            // El hilo de la ventana también lo cambia, como al enseñarla desde la bandeja
+            thread::spawn(move || unsafe {
+                let class = wide("STATIC");
+                let hwnd = CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), null_mut(), null());
+                let hud = std::sync::Arc::new(Desktop::of(hwnd as isize));
+                created.send(hud.clone()).unwrap();
+                let mut message = zeroed();
+                for n in 0..20_001 {
+                    if n % 2 == 0 { hud.restyle(WS_EX_LAYERED, 0) } else { hud.restyle(0, WS_EX_LAYERED) }
+                    while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&message);
+                    }
+                }
+                finished.send(()).unwrap();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&message);
+                }
+            });
+            let hud = wait.recv().unwrap();
+            let other = hud.clone();
+            thread::spawn(move || {
+                for n in 0..20_001 {
+                    other.let_through(n % 2 == 0);
+                }
+                done.send(()).unwrap();
+            });
+            for _ in 0..2 {
+                end.recv_timeout(Duration::from_secs(20)).expect("los dos hilos se esperan el uno al otro");
+            }
+            let both = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+            assert_eq!(unsafe { GetWindowLongPtrW(hud.hwnd(), GWL_EXSTYLE) } & both, both);
         }
 
         fn soon(what: &str, test: impl Fn() -> bool) {
@@ -350,7 +417,7 @@ mod windows {
 
 /// Fuera de Windows solo se usa para probar la ventana durante el desarrollo
 #[cfg(not(windows))]
-pub use other::{Desktop, alert};
+pub use other::{Desktop, alert, confirm};
 
 #[cfg(not(windows))]
 mod other {
@@ -360,6 +427,12 @@ mod other {
 
     pub fn alert(text: &str) {
         eprintln!("{text}");
+    }
+
+    /// Sin ventana donde preguntarlo, no
+    pub fn confirm(text: &str) -> bool {
+        eprintln!("{text}");
+        false
     }
 
     pub struct Desktop(WebviewWindow);
@@ -403,6 +476,10 @@ mod other {
 
         pub fn unfocus(&self) {
             let _ = self.0.set_focusable(false);
+        }
+
+        pub fn let_go(&self) {
+            self.unfocus();
         }
 
         pub fn dictate(&self) {

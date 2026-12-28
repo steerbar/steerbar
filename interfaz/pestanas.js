@@ -223,7 +223,7 @@ function drawTabs() {
   const hidden = loudest(rest)
   $('others').lastElementChild.className = hidden && 'mark ' + hidden
   APPS.forEach(({ name }, a) => {
-    const look = a === app ? '' : state[a].notices.some(n => n.separate) ? 'wait' : loudest(ofApp(a)), b = buttonOf(a)
+    const look = a === app ? '' : state[a].notices.some(n => n.separate) ? 'wait' : loudest(ofApp(a).filter(attended)), b = buttonOf(a)
     b.classList.toggle('on', a === app)
     b.ariaPressed = String(a === app)
     b.title = b.ariaLabel = look ? tr('tabs.' + look, { name }) : name

@@ -223,7 +223,8 @@ fn translate(from: &Map<String, Value>, folder: &Path) -> Result<Map<String, Val
         };
         let wrong = || format!("«{name}» no vale: {value}");
         let ready = match kind {
-            Color(_) => Value::from(value.as_str().filter(|text| is_color(text)).ok_or_else(wrong)?),
+            // Escrito siempre igual: lo que aquí se entiende y el navegador no, saldría sin color
+            Color(_) => Value::from(css(value.as_str().and_then(parse).ok_or_else(wrong)?)),
             Pixels(_, least, most) | Number(_, least, most) => {
                 let n = value.as_f64().filter(|n| (*least..=*most).contains(n)).ok_or_else(|| format!("«{name}» tiene que estar entre {least} y {most}"))?;
                 Value::from(size(kind, n))
@@ -438,6 +439,13 @@ mod tests {
     fn skin(values: Value) -> Result<Skin, String> {
         let raw: Raw = serde_json::from_value(json!({ "id": "prueba", "name": "Prueba", "values": values })).unwrap();
         check(raw, Path::new("no-hay"))
+    }
+
+    #[test]
+    fn un_color_sale_siempre_escrito_igual() {
+        let surface = |color: &str| skin(json!({ "surface": color })).unwrap().values["surface"].clone();
+        assert_eq!(surface("rgb(9/9 , 9)"), "rgb(9 9 9 / 1.00)", "así no lo entendería el navegador");
+        assert_eq!(surface("#090909"), surface("rgba(9, 9, 9, 1)"));
     }
 
     fn why(values: Value) -> String {

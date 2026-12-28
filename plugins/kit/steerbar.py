@@ -25,6 +25,8 @@ import traceback
 
 # Lo que se espera a que un mensaje se dé por entregado si tu función sigue trabajando con él
 LONG = 1.5
+# Si tu programa se vuelve a abrir, lo que pida no puede llamarse como algo que ya pidió antes
+RUN = os.urandom(4).hex()
 
 
 class Steerbar:
@@ -45,7 +47,10 @@ class Steerbar:
         # Donde puedes guardar lo tuyo. Tu carpeta no la toques: si cambia, la persona tiene que darla
         # por buena otra vez.
         self.data = hello['data']
-        self.version, self.language = hello['version'], hello['language']
+        self.version = hello['version']
+        # En qué idioma está la tarjeta: 'es', 'en'… Es siempre el de ahora: si la persona lo cambia, te
+        # avisa 'language'.
+        self.language = hello['language']
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._work, daemon=True).start()
 
@@ -94,7 +99,7 @@ class Steerbar:
         """
         with self._lock:
             self._count += 1
-            id = id or f'p{self._count}'
+            id = id or f'p{RUN}-{self._count}'
             wait = self._asked[id] = queue.Queue()
             self._tell({'type': 'ask', 'session': session, 'id': id, 'request': request})
         return wait.get()
@@ -111,7 +116,7 @@ class Steerbar:
         """Enseña una captura. `data` son los bytes de la imagen."""
         with self._lock:
             self._count += 1
-            self._tell({'type': 'image', 'session': session, 'id': id or f'i{self._count}', 'mime': mime, 'tool': tool, 'data': base64.b64encode(data).decode()})
+            self._tell({'type': 'image', 'session': session, 'id': id or f'i{RUN}-{self._count}', 'mime': mime, 'tool': tool, 'data': base64.b64encode(data).decode()})
 
     def usage(self, limits):
         """Lo gastado de tu cuenta: [{'kind': 'five_hour' o 'seven_day', 'percentUsed': 40, 'resetsAt': '2027-01-01T10:00:00Z'}]"""
@@ -128,6 +133,9 @@ class Steerbar:
         De los demás, si tu plugin escucha: 'change' (conversación, lo que ha cambiado), 'gone'
         (conversación), 'request' (permiso o pregunta) y 'closed' (permiso o pregunta, quién la ha
         resuelto).
+
+        De la tarjeta: 'language' (idioma), si la persona lo cambia. Lo que ya habías contado sigue como
+        estaba hasta que lo vuelvas a contar.
         """
         def add(ear):
             self._ears.setdefault(what, []).append(ear)
@@ -152,6 +160,8 @@ class Steerbar:
                 news = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(news, dict):
+                continue
             if news['type'] == 'answer':
                 # Aparte: quien la espera puede ser la función que está ocupando la cola
                 with self._lock:
@@ -161,6 +171,9 @@ class Steerbar:
                 if wait:
                     wait.put(news['answer'])
             else:
+                if news['type'] == 'language':
+                    # Ya, aunque una función tuya esté ocupando la cola: lo que cuente sale en el nuevo
+                    self.language = news['language']
                 self._todo.put(news)
         os._exit(0)
 
@@ -207,6 +220,8 @@ class Steerbar:
         kind = news['type']
         if kind in ('message', 'new'):
             self._deliver(news)
+        elif kind == 'language':
+            self._emit('language', news['language'])
         elif kind == 'now':
             # Cómo está todo. Llega al empezar, y otra vez si te has quedado atrás
             now = {one['id'] for one in news['sessions']}

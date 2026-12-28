@@ -42,7 +42,7 @@ async function listen() {
         if (done) break
         const lines = (rest + value).split('\n')
         rest = lines.pop()
-        for (const line of lines) receive(JSON.parse(line))
+        each(lines, line => receive(JSON.parse(line)))
       }
     } catch { /* se vuelve a intentar */ }
     offline = tr('network.retry')
@@ -52,6 +52,11 @@ async function listen() {
 }
 
 /* ---------- Novedades ---------- */
+
+/* Lo de una sesión no puede dejar a oscuras a las demás */
+function each(list, take) {
+  for (const one of list) try { take(one) } catch (e) { console.warn('Steerbar no entiende lo que le ha llegado', e) }
+}
 
 function receive(m) {
   document.dispatchEvent(new CustomEvent('news', { detail: m }))
@@ -77,12 +82,13 @@ function hello(m) {
   offline = ''
   shell = m.shell
   plugin = m.plugin
+  terminal = !!m.terminal
   gpt = m.chatgpt
   usage = m.usage ?? {}
   document.documentElement.classList.toggle('shell', shell)
   setAddons(m.addons)
   sessions.clear()
-  for (const s of m.sessions) { applySession(s.id, s.set, s.online, false); applyText(s.id, s.text, false) }
+  each(m.sessions, s => { applySession(s.id, s.set, s.online, false); applyText(s.id, s.text, false) })
   const open = new Set(m.requests.map(r => r.id))
   for (const st of state) {
     st.notices = st.notices.filter(n => needsReply(n) ? open.has(n.id) : n.type !== 'done' || sessions.get(n.session)?.turn?.id === n.turn)
@@ -90,8 +96,8 @@ function hello(m) {
     for (const n of st.notices) if (n.status === 'queued') foldAfter(n, types.ack.ttl)
   }
   restoreFinals()
-  for (const r of m.requests) openRequest(r)
-  for (const s of sessions.values()) { watchWaiting(s); watchDialogs(s); watchQuestions(s) }
+  each(m.requests, openRequest)
+  each(sessions.values(), s => { watchWaiting(s); watchDialogs(s); watchQuestions(s) })
   if (shell) arrive()      // donde estaba la tarjeta
   restoreView()
   detectApps()
@@ -99,6 +105,7 @@ function hello(m) {
 }
 
 function applySession(id, set, online, news) {
+  if ('app' in set && (typeof set.app !== 'string' || !set.app)) return
   const known = sessions.has(id), s = sessions.get(id) ?? { id, app: 'claude', project: '', tools: [], agents: [], tasks: [], images: [], limits: [], text: '', textTurn: '', textFrom: 0, waitingAt: 0, told: '' }
   const turn = s.turn?.id, images = s.images
   Object.assign(s, set, { online, seen: Date.now() })

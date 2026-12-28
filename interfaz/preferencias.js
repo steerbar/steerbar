@@ -11,13 +11,14 @@ const sessionRef = s => JSON.stringify([APPS[appOf(s)].id, s.id])
 const viewOf = a => preferences.views[APPS[a].id] ??= defaultView()
 /* De las conversaciones de ChatGPT no se elige por proyecto: las de su ventana no lo dicen */
 const hasProjects = id => id !== 'chatgpt'
-const originalName = s => s.name || (scratch(s) && s.title) || s.project || APPS[appOf(s)].name
+const originalName = s => s.name || s.title || s.project || APPS[appOf(s)].name
 const favorite = s => viewOf(appOf(s)).favorites.includes(sessionRef(s))
 const projectName = s => s.project && !scratch(s) ? s.project : ''
 
 function passesFilter(s) {
   const view = viewOf(appOf(s))
   if (awaits(s)) return true
+  if (s.auto) return false
   if (view.project && projectName(s) !== view.project) return false
   if (view.mode === 1) return favorite(s)
   if (view.mode === 2) return favorite(s) || s.status === 'busy'
@@ -263,7 +264,7 @@ function markActivity() {
 function updateRest(now = Date.now()) {
   const busy = !preferences.idle || awaitingSnapshot || offline || talk.on || talk.ending || input.value || drafts.size ||
     panel || sent.size || here() === NEW || !connected().length || document.activeElement === input ||
-    (opened && !resting) || [...sessions.values()].some(s => s.online && (s.status === 'busy' || s.status === 'waiting')) ||
+    (opened && !resting) || [...sessions.values()].some(s => s.online && attended(s) && (s.status === 'busy' || s.status === 'waiting')) ||
     state.some(st => st.draft || st.notices.some(n => needsReply(n) || n.queue || n.bad && !n.far))
   if (busy) lastActivity = now
   const next = !busy && now - lastActivity >= preferences.idle * 60000

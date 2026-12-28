@@ -174,7 +174,7 @@ await app.ask('1', { kind: 'question', input: { questions: [{ question: '¿Qué 
 await app.ask('1', { kind: 'plan', input: { plan: '## El plan\n1. Leer el mapa\n2. Mover el icono' } })
 ```
 
-Si se resuelve en otra parte, dilo con `app.closed(id)`. El `id` es lo tercero que le pasas a `ask`.
+Si se resuelve en otra parte, dilo con `app.closed(id)`. El `id` es lo tercero que le pasas a `ask`. Si lo pones tú, no repitas uno que ya hayas usado.
 
 ### Capturas y uso de la cuenta
 
@@ -207,13 +207,31 @@ Una conversación trae lo mismo que cuenta un agente, y además `id`, `app` (de 
 
 **Escuchar no es mandar:** desde aquí no se puede contestar a un permiso ni escribir a un agente que no es el tuyo.
 
+## En el idioma de la tarjeta
+
+Lo que cuenta tu plugin se lee en la tarjeta, al lado de todo lo demás. `app.language` dice en qué idioma está: el que la persona ha elegido en **Opciones** o, si lo tiene en automático, el de Windows. El nombre y la descripción del plugin se traducen aparte, en `translations`, dentro de `steerbar.json`.
+
+```js
+const texts = { es: 'Nada pendiente', en: 'Nothing to do' }
+const show = () => app.session('1', { name: texts[app.language] ?? texts.en })
+
+show()
+app.on('language', show)     // lo han cambiado: se cuenta otra vez
+```
+
+Es un código, como `es`, `en` o `pt-BR`. Hoy la tarjeta está en español y en inglés, pero llegarán más: decide en cuál hablas cuando no tengas el suyo.
+
+**Cambiar de idioma no cierra tu plugin ni lo empieza de nuevo**: sigue con lo que estuviera haciendo. Te llega el aviso `language`, y `app.language` ya dice el nuevo. Lo que habías contado se queda como estaba hasta que lo cuentes otra vez.
+
+En Python se llaman igual. En Rust es `app.language()`, y el cambio llega con las demás noticias, en `News::Heard`. Hasta la 1.0.1, Steerbar dice siempre `es`.
+
 ## Para que se porte bien
 
 - **Guarda lo tuyo en `app.data`**, nunca en la carpeta del plugin. Si esa carpeta cambia, Steerbar pide a la persona que lo dé por bueno otra vez.
 - **Termina cuando se cierre la entrada.** Las piezas ya lo hacen. A los tres segundos, Steerbar lo cierra.
 - **No gastes si no pasa nada.** Mira los archivos que cambian, no todos cada segundo.
 - **No escribas en la salida normal**: es por donde habláis. `console.log` y `print` ya van a tu registro.
-- Hay topes para que un plugin no pueda estropear la tarjeta: 64 conversaciones, 120 líneas por segundo y 8 MB por línea.
+- Hay topes para que un plugin no pueda estropear la tarjeta: 64 conversaciones, 120 líneas por segundo y 8 MB por línea. Su carpeta puede tener hasta 4000 archivos y 512 MB, su `steerbar.json` puede ocupar 128 KB, y ningún enlace puede llevar fuera de ella.
 
 ## Cuando algo no va
 
@@ -230,7 +248,7 @@ Una conversación trae lo mismo que cuenta un agente, y además `id`, `app` (de 
 
 ## Sin las piezas: qué se dicen
 
-Steerbar abre el programa en la carpeta del plugin, sin ventana y con menos prioridad que lo que tengas en pantalla. Se hablan por la entrada y la salida normales, con **una línea de JSON por cada cosa**. Así se puede hacer un plugin en cualquier lenguaje.
+Steerbar abre el programa en la carpeta del plugin, sin ventana y con menos prioridad que lo que tengas en pantalla. Se hablan por la entrada y la salida normales, con **una línea de JSON por cada cosa**. Cada línea acaba en `\n` y en nada más: dentro de un texto puede haber otros saltos, como U+2028. Así se puede hacer un plugin en cualquier lenguaje.
 
 Lo que dice tu programa:
 
@@ -238,7 +256,7 @@ Lo que dice tu programa:
 | --- | --- |
 | `{"type":"session","id":"1","set":{…},"said":"…"}` | Cómo está una conversación. En `set`, solo lo que ha cambiado |
 | `{"type":"bye","id":"1"}` | Se ha cerrado |
-| `{"type":"ask","session":"1","id":"p1","request":{…}}` | Pide permiso o pregunta |
+| `{"type":"ask","session":"1","id":"p1","request":{…}}` | Pide permiso o pregunta. No repitas un `id` que ya hayas usado, ni aunque tu programa se vuelva a abrir |
 | `{"type":"closed","id":"p1","by":"app"}` | Eso ya está resuelto. `by` es `steerbar` si le has hecho caso a lo contestado en la tarjeta |
 | `{"type":"result","session":"1","id":"m1","status":"delivered"}` | Cómo ha acabado un mensaje: `queued`, `delivered` o `refused`, con `reason` |
 | `{"type":"image","session":"1","id":"i1","mime":"image/png","tool":"…","data":"…"}` | Una captura, en base64 |
@@ -248,11 +266,14 @@ Lo que le llega:
 
 | Línea | Qué significa |
 | --- | --- |
-| `{"type":"hello","api":1,"version":"…","language":"es","data":"…"}` | La primera. `data` es la carpeta donde puede guardar lo suyo |
+| `{"type":"hello","api":1,"version":"…","language":"es","data":"…"}` | La primera. `language` es el idioma de la tarjeta y `data`, la carpeta donde puede guardar lo suyo |
+| `{"type":"language","language":"en"}` | Han cambiado el idioma de la tarjeta. El programa sigue abierto, y no se le saluda otra vez |
 | `{"type":"message","session":"1","id":"m1","text":"…"}` | Le han escrito. Se contesta con `result` |
 | `{"type":"new","id":"m2","text":"…"}` | Quieren empezar una conversación. Se contesta con `result` y el `session` que le hayas puesto |
 | `{"type":"answer","session":"1","request":"p1","answer":{…}}` | La respuesta a lo que pidió. Se confirma con `closed` |
 | `now`, `session`, `text`, `gone`, `request`, `closed` | Lo que hacen los demás, si escucha. `now` trae cómo está todo; el resto, cada novedad |
+
+Con el tiempo pueden llegar líneas nuevas. **Las que no conozcas, sáltatelas.**
 
 ## Los que vienen con Steerbar
 

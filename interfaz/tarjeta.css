@@ -279,6 +279,8 @@ svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-wi
 
 /* Permiso: el comando entero, los botones y la regla */
 .cmd{max-height:276px;overflow:auto;padding:10px 12px;border-radius:12px;background:var(--raise);color:var(--bright);font:13.5px/1.5 'Cascadia Mono',Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.unbroken{white-space:nowrap}
+.sign{opacity:.55;font-weight:400;font-style:normal}
 .cmd b{display:block;margin-bottom:6px;font-weight:400;color:var(--soft)}
 .cmd .out,.cmd .in{margin:0 -12px;padding:0 12px}
 .cmd .out{background:var(--del)}
@@ -350,6 +352,15 @@ svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-wi
 .words b,.words code{color:var(--bright)}
 .words u{text-decoration-color:#666}
 .words code,.words pre{font:.93em/1.5 'Cascadia Mono',Consolas,monospace}
+.words s{color:var(--soft)}
+.words hr{height:1px;margin:10px 0;border:0;background:var(--line,#3a3a3a)}
+.words .quote{margin:6px 0;padding-left:11px;border-left:3px solid var(--line,#3a3a3a);color:var(--soft)}
+.words .code-name{margin-top:6px;font:12px/1.5 'Cascadia Mono',Consolas,monospace;color:var(--soft)}
+.words .table{margin:6px 0;overflow-x:auto}
+.words table{border-collapse:collapse;font-size:.94em;line-height:1.4}
+.words th,.words td{padding:4px 12px 4px 0;border-bottom:1px solid var(--line,#3a3a3a);text-align:left;vertical-align:top;min-width:44px}
+.words th{font-weight:600;color:var(--bright)}
+.words tr:last-child td{border-bottom:0}
 .words pre{margin:6px 0;padding:9px 12px;border-radius:12px;background:var(--raise);color:var(--bright);white-space:pre-wrap}
 .words>:first-child{margin-top:0}
 

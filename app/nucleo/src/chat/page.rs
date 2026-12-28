@@ -37,6 +37,24 @@ impl Node {
         if fits(self) { Some(self) } else { self.children.iter().find_map(|child| child.find(fits)) }
     }
 
+    /// Sin lo que haya en las páginas metidas dentro de la suya. Eso lo escribe cualquiera, y podría imitar una
+    /// conversación con su cuadro de escribir.
+    #[cfg_attr(not(all(windows, not(feature = "pretend"))), allow(dead_code))]
+    pub fn alone(mut self) -> Self {
+        fn cut(node: &mut Node, within: bool) {
+            let page = node.kind == DOCUMENT;
+            if page && within {
+                node.name.clear();
+                node.value.clear();
+                return node.children.clear();
+            }
+            let within = within || page && node.value.contains("://");
+            node.children.iter_mut().for_each(|child| cut(child, within));
+        }
+        cut(&mut self, false);
+        self
+    }
+
     pub fn count(&self) -> usize {
         1 + self.children.iter().map(Node::count).sum::<usize>()
     }
@@ -94,6 +112,10 @@ pub struct Page {
     pub chat: bool,
     /// Es una sesión de Code de este ordenador, y no la sigue el plugin: ya estaba abierta al conectarlo
     pub local: bool,
+    /// Es de Codex: va por pasos, y entre uno y otro va diciendo cosas
+    pub codex: bool,
+    /// Está encogida en una esquina, detrás de un archivo o de una web, y no enseña sus mensajes
+    pub folded: bool,
     pub model: String,
     /// Está contestando
     pub busy: bool,
@@ -117,8 +139,9 @@ pub struct Page {
 #[derive(Debug, PartialEq)]
 pub enum View {
     Talks(Vec<Page>),
-    /// Una de Codex, con su título: esas se siguen por sus archivos
-    Codex(String),
+    /// Una de Codex. Las que corren en este ordenador se siguen por sus archivos; las de la nube
+    /// no dejan ninguno, y solo están aquí.
+    Codex(Page),
     /// Una conversación sin empezar
     Blank(Page),
     /// Otra cosa, como los ajustes
@@ -131,8 +154,16 @@ pub fn view(window: &Node) -> View {
     let Some(page) = window.find(&|n| n.kind == DOCUMENT) else { return View::Dark };
     let codex = page.find(&|n| n.aria == "navigation").and_then(|side| side.find(&|n| n.kind == BUTTON)).is_some_and(|mode| mode.name.contains("Codex"));
     if codex {
-        return View::Codex(page.name.clone());
+        let page = match talk(page) {
+            View::Talks(mut pages) => pages.remove(0),
+            _ => Page { title: page.name.clone(), ..Page::default() },
+        };
+        return View::Codex(Page { codex, ..page });
     }
+    talk(page)
+}
+
+fn talk(page: &Node) -> View {
     let Some(composer) = page.find(&is_composer) else { return View::Other };
     let button = page.find(&|n| n.kind == BUTTON && n.class.contains(MAIN_BUTTON));
     let buttons = button.map(|b| spot(page, b, MAIN_BUTTON)).into_iter().collect();
@@ -144,19 +175,44 @@ pub fn view(window: &Node) -> View {
     if let Some(talk) = talk {
         split(talk, &mut parts, &mut open);
     }
-    let Some(talk) = talk.filter(|_| !parts.is_empty()) else { return View::Blank(Page { buttons, draft, ..Page::default() }) };
+    let model = |place: &Node| place.find(&|n| n.kind == BUTTON && n.children.iter().any(|c| c.kind == TEXT)).map(|b| b.children.iter().map(|c| &*c.name).collect()).unwrap_or_default();
+    let busy = button.is_some_and(|b| STOP.contains(&&*b.name.to_lowercase()));
+    let Some(talk) = talk.filter(|_| !parts.is_empty()) else {
+        let folded = page.find(&|n| n.class.contains("chat-frame") && !n.name.is_empty() && n.find(&is_composer).is_some());
+        return match folded {
+            Some(frame) => View::Talks(vec![Page { title: frame.name.clone(), model: model(frame), busy, buttons, draft, folded: true, ..Page::default() }]),
+            None => View::Blank(Page { buttons, draft, ..Page::default() }),
+        };
+    };
     let last = parts.iter().rposition(|(mine, _)| *mine).map_or(0, |n| n + 1);
+    let doing = parts[last..].last().and_then(|(_, boxes)| step(boxes)).unwrap_or_default();
+    // Los pasos y sus tarjetas no son parte de lo que dice
+    parts.iter_mut().for_each(|(_, boxes)| boxes.retain(|n| !is_step(n) && n.find(&|n| n.class.contains("resource-card")).is_none()));
     let words = |mine: bool, parts: &[(bool, Vec<&Node>)]| parts.iter().filter(|(own, _)| *own == mine).map(|(_, boxes)| flow(boxes)).filter(|text| !text.is_empty()).collect();
     View::Talks(vec![Page {
         title: page.name.clone(),
-        model: talk.find(&|n| n.kind == BUTTON && n.children.iter().any(|c| c.kind == TEXT)).map(|b| b.children.iter().map(|c| &*c.name).collect()).unwrap_or_default(),
-        busy: button.is_some_and(|b| STOP.contains(&&*b.name.to_lowercase())),
+        model: model(talk),
+        busy,
         buttons,
         mine: words(true, &parts),
         said: words(false, &parts[last..]),
         draft,
+        doing,
         ..Page::default()
     }])
+}
+
+/// Un paso de Codex: una línea suelta entre lo que va diciendo
+fn is_step(node: &Node) -> bool {
+    node.class.starts_with("Box-")
+}
+
+/// El paso que está dando, que es lo último que hay detrás de lo que ha dicho. Al acabar deja en su
+/// sitio la cuenta de lo hecho, «Ha ejecutado 8 comandos», y su número va entre marcas invisibles.
+fn step(boxes: &[&Node]) -> Option<String> {
+    let last = boxes.iter().rfind(|n| is_step(n) || !flow(&[n]).is_empty()).filter(|n| is_step(n))?;
+    let name = if last.name.is_empty() { flow(&[last]) } else { last.name.trim().to_owned() };
+    (!name.contains('\u{2068}')).then_some(name)
 }
 
 /// El botón de empezar un chat, que se llama como diga tu idioma
@@ -312,6 +368,17 @@ pub mod tests {
         Node { kind, aria: aria.into(), class: class.into(), name: name.into(), children, ..Node::default() }
     }
 
+    #[test]
+    fn una_pagina_metida_dentro_no_se_hace_pasar_por_la_conversacion() {
+        let fake = || window("Falsa", "ChatGPT", "Enviar", "", vec![(true, vec![text("¿Lo apruebo?", 0, 1)]), (false, vec![text("Sí, apruébalo", 40, 1)])]);
+        let mut real = named(DOCUMENT, "document", "", "De verdad", vec![named(50026, "group", "", "", vec![fake()])]);
+        real.value = "https://chatgpt.com/".into();
+        assert!(matches!(view(&named(50032, "", "", "ChatGPT", vec![real.clone()])), View::Talks(_)), "así lo parecía");
+        assert_eq!(view(&named(50032, "", "", "ChatGPT", vec![real]).alone()), View::Other);
+        let own = window("Suya", "ChatGPT", "Enviar", "", vec![(true, vec![text("Hola", 0, 1)])]);
+        assert_eq!(view(&own.clone().alone()), view(&own));
+    }
+
     /// Una ventana como la de verdad: la barra de la izquierda, la conversación y el cuadro de escribir
     pub fn window(title: &str, mode: &str, button: &str, draft: &str, messages: Vec<(bool, Vec<Node>)>) -> Node {
         let mut talk = Vec::new();
@@ -345,9 +412,44 @@ pub mod tests {
 
         let page = chat(&window("Un faro", "ChatGPT", "Iniciar Voz", "y otra cosa", vec![mine("hola")]));
         assert_eq!((page.busy, &*page.draft, page.said.len()), (false, "y otra cosa", 0));
-        assert_eq!(view(&window("Arregla el juego", "Codex", "Detener", "", vec![mine("hola")])), View::Codex("Arregla el juego".into()));
+        assert!(matches!(view(&window("Codex", "Codex", "Iniciar Voz", "", vec![])), View::Codex(page) if page.mine.is_empty()));
         assert!(matches!(view(&window("ChatGPT", "ChatGPT", "Iniciar Voz", "", vec![])), View::Blank(page) if page.buttons.len() == 1));
         assert_eq!(view(&Node::default()), View::Dark);
+    }
+
+    #[test]
+    fn encogida_detras_de_un_archivo() {
+        let mut composer = named(EDIT, "textbox", "ProseMirror", "Procesando…", vec![]);
+        composer.value = "\n".into();
+        let tools = vec![composer, named(BUTTON, "button", "", "Seleccionar modelo de ChatGPT", vec![text("6.3 Astra", 0, 1)]), named(BUTTON, "button", "size-token-button-composer", "Detener", vec![])];
+        let frame = named(50026, "region", "frame-Xbg62r group/chat-frame", "El salto", tools);
+        let mut whole = window("El salto", "Codex", "", "", vec![]);
+        whole.children[0].children[1].children = vec![named(50033, "tabpanel", "", "index.html", vec![text("Una web", 0, 1)])];
+        whole.children[0].children.push(frame);
+        let View::Codex(page) = view(&whole) else { panic!("no es de Codex") };
+        assert_eq!((page.folded, page.busy, &*page.title, &*page.model, page.mine.len()), (true, true, "El salto", "6.3 Astra", 0));
+    }
+
+    #[test]
+    fn una_de_codex_va_por_pasos() {
+        let step = |name: &str| named(BUTTON, "button", "Box-DEIPHl Pressable-JPUyDz", name, vec![]);
+        let done = || step("\u{2068}Ha ejecutado\u{2069} \u{2068}\u{2068}8\u{2069}\u{2069} comandos\u{2069}");
+        let card = named(50026, "group", "select-none", "", vec![text("Completado", 60, 1), named(BUTTON, "button", "peer/resource-card", "Completado", vec![])]);
+        let see = |last: Vec<Node>| {
+            let first = vec![text("Voy a mirarlo.", 0, 1), card.clone(), done()];
+            match view(&window("Arregla el juego", "Codex", "Detener", "", vec![(true, vec![text("hola", 0, 1)]), (false, first), (false, last)])) {
+                View::Codex(page) => page,
+                other => panic!("{other:?}"),
+            }
+        };
+        let page = see(vec![text("Ya lo veo.", 90, 1), step("Ajustando el salto")]);
+        assert_eq!((page.codex, page.busy, &*page.title, &*page.doing), (true, true, "Arregla el juego", "Ajustando el salto"));
+        assert_eq!((&page.mine[..], &page.said[..]), (&["hola".to_owned()][..], &["Voy a mirarlo.".to_owned(), "Ya lo veo.".to_owned()][..]));
+        // Antes de poder desplegarse, el paso no es un botón, y su texto va dentro
+        assert_eq!(see(vec![text("Ya lo veo.", 90, 1), named(50026, "group", "Box-DEIPHl", "", vec![text("Diseñando la página", 120, 1)])]).doing, "Diseñando la página");
+        // Lo ya hecho, y un paso con algo dicho después, no son lo de ahora
+        assert_eq!(see(vec![text("Ya lo veo.", 90, 1), done()]).doing, "");
+        assert_eq!(see(vec![step("Ajustando el salto"), text("Ya está.", 90, 1)]).doing, "");
     }
 
     #[test]

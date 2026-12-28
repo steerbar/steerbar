@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::manifest::API;
+use super::manifest::{self, API};
 use super::process::{Pipes, Process};
 use super::session::{self, Told};
 use crate::hub::Hub;
@@ -45,12 +45,16 @@ const STEADY: Duration = Duration::from_secs(60);
 pub struct Spec {
     pub id: String,
     pub folder: PathBuf,
+    /// La huella que tenía cuando la persona lo dio por bueno
+    pub print: String,
     /// Donde puede guardar lo suyo: su carpeta no se toca
     pub data: PathBuf,
     pub run: Vec<String>,
     pub agent: bool,
     pub can: Vec<String>,
     pub listens: bool,
+    /// El de la tarjeta, el mismo para todos. Puede cambiar con el programa ya abierto.
+    pub language: Arc<Mutex<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +130,12 @@ impl Run {
         lock(&self.shared.health).clone()
     }
 
+    /// La tarjeta ha cambiado de idioma. Sigue abierto y no se le saluda otra vez: perdería lo que estuviera
+    /// haciendo. Quien no lo entienda se salta la línea.
+    pub fn set_language(&self, language: &str) {
+        self.shared.say(&json!({ "type": "language", "language": language }));
+    }
+
     /// Lo cierra y espera a que se haya ido, con todo lo que contaba
     pub fn stop(mut self) {
         self.shared.on.store(false, Ordering::SeqCst);
@@ -150,6 +160,12 @@ impl Run {
 fn keep(spec: &Spec, hub: &Arc<Hub>, shared: &Arc<Shared>) {
     let mut falls = 0;
     while shared.is_on() {
+        // Puede haber pasado un rato desde la última vez
+        if manifest::print_of(&spec.folder).as_ref() != Ok(&spec.print) {
+            note(&format!("Plugin {}: su carpeta ha cambiado y no se abre", spec.id));
+            shared.feels(Health::Broken("Su carpeta ha cambiado desde que lo diste por bueno".into()));
+            break;
+        }
         let start = Instant::now();
         let ended = live(spec, hub, shared);
         if !shared.is_on() {
@@ -188,9 +204,13 @@ fn live(spec: &Spec, hub: &Arc<Hub>, shared: &Arc<Shared>) -> Result<String, Str
     lock(&shared.live).clear();
 
     let (send, receive) = sync_channel(256);
-    let hello = json!({ "type": "hello", "api": API, "version": env!("CARGO_PKG_VERSION"), "language": "es", "data": spec.data });
-    let _ = send.send(hello.to_string());
-    *lock(&shared.line) = Some(send);
+    {
+        // Sin soltar la línea: si el idioma cambia justo ahora, o va ya en el saludo o le llega detrás
+        let mut line = lock(&shared.line);
+        let hello = json!({ "type": "hello", "api": API, "version": env!("CARGO_PKG_VERSION"), "language": *lock(&spec.language), "data": spec.data });
+        let _ = send.send(hello.to_string());
+        *line = Some(send);
+    }
     if spec.listens {
         let (hub, shared) = (hub.clone(), shared.clone());
         let mine = format!("{}:", spec.id);

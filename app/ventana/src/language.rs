@@ -45,8 +45,13 @@ pub fn system() -> &'static str {
     *SYSTEM
 }
 
-pub fn labels(prefs: &Value, system: &str) -> &'static Labels {
-    prefs["language"].as_str().and_then(|code| MENUS.get(code)).unwrap_or_else(|| &MENUS[system])
+/// En cuál está la tarjeta: el que ha elegido la persona o, si es automático, el de Windows
+pub fn chosen(prefs: &Value, system: &'static str) -> &'static str {
+    prefs["language"].as_str().and_then(|code| MENUS.get_key_value(code)).map_or(system, |(code, _)| code)
+}
+
+pub fn labels(prefs: &Value, system: &'static str) -> &'static Labels {
+    &MENUS[chosen(prefs, system)]
 }
 
 pub fn startup() -> &'static Labels {
@@ -71,8 +76,10 @@ mod tests {
     #[test]
     fn la_eleccion_manual_manda() {
         assert_eq!(labels(&json!({"language":"en"}), "es")["common.hide"], "Hide");
+        assert_eq!(chosen(&json!({"language":"en"}), "es"), "en");
         for prefs in [Value::Null, json!({}), json!({"language":"auto"}), json!({"language":"zz"})] {
             assert_eq!(labels(&prefs, "es")["common.hide"], "Ocultar");
+            assert_eq!([chosen(&prefs, "es"), chosen(&prefs, "en")], ["es", "en"]);
         }
     }
 

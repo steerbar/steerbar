@@ -57,9 +57,9 @@ $('face').onclick = () => {
   if (kept || opened) { minimizeIcon(); return }
   opened = true; refresh()
 }
-async function showAgent(a) {
+async function showAgent(a, s = shown(a)) {
   if (!shell || !APPS[a].own) return
-  const r = await api('/ui/shell', { action: 'agent', provider: APPS[a].id })
+  const r = await api('/ui/shell', { action: 'agent', provider: APPS[a].id, session: s?.id ?? '' })
   if (!r.ok) {
     agentMessage = r.reason
     openPanel('agentError')

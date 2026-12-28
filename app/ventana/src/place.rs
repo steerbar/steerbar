@@ -95,11 +95,25 @@ impl Place {
         }
     }
 
-    /// Mientras Claude mira la pantalla o mueve el ratón, ni sale en su captura ni se lleva sus clics
+    /// Para escribir en ella. Apartada no lo coge: lo que se teclee puede ser del agente.
+    pub fn focus(&self) {
+        if !self.aside.load(Ordering::SeqCst) {
+            self.desktop.focus();
+        }
+    }
+
+    pub fn dictate(&self) {
+        if !self.aside.load(Ordering::SeqCst) {
+            self.desktop.dictate();
+        }
+    }
+
+    /// Mientras Claude mira la pantalla o mueve el ratón, ni sale en su captura ni se lleva sus clics ni lo que teclee
     pub fn set_aside(&self, aside: bool) {
         self.aside.store(aside, Ordering::SeqCst);
         if aside {
             self.pass(&mut self.lock(), true);
+            self.desktop.let_go();
         }
         self.desktop.capture(self.is_captured() && !aside);
     }

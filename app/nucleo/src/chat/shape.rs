@@ -44,7 +44,7 @@ pub fn keep(window: &Node, app: &str, about: &str) {
 fn place(window: &Node) -> String {
     let page = window.find(&|n| n.kind == DOCUMENT && n.value.contains("://")).map(|n| &*n.value).unwrap_or_default();
     let path = page.splitn(4, '/').nth(3).unwrap_or_default().split(['?', '#']).next().unwrap_or_default();
-    path.split('/').take(2).filter(|part| !part.is_empty() && part.len() < 20 && part.chars().all(|c| c.is_ascii_lowercase())).map(|part| format!("-{part}")).collect()
+    path.split('/').take(2).filter(|part| !part.is_empty() && PARTS.contains(part) && !part.contains('.')).map(|part| format!("-{part}")).collect()
 }
 
 fn shape(node: &Node) -> u64 {
@@ -68,7 +68,7 @@ fn draw(node: &Node, depth: usize, text: &mut String) {
         let button = node.kind != TEXT && node.kind != DOCUMENT || node.aria == "heading";
         // Un tiempo o un porcentaje, como «12m 43s», no cuenta nada de nadie
         let clock = node.name.len() < 14 && node.name.chars().all(|c| c.is_ascii_digit() || " hms.:·()%,".contains(c));
-        let _ = write!(text, " «{}»", if clock { node.name.clone() } else if button { known(&node.name) } else { node.name.chars().count().to_string() });
+        let _ = write!(text, " «{}»", if clock { digits(&node.name) } else if button { known(&node.name) } else { node.name.chars().count().to_string() });
     }
     if !node.value.is_empty() {
         let _ = write!(text, " ={}", address(&node.value));
@@ -92,6 +92,11 @@ fn draw(node: &Node, depth: usize, text: &mut String) {
     }
 }
 
+/// De un número, cuántas cifras tiene
+fn digits(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+}
+
 /// De un nombre, las palabras conocidas; del resto, solo cuánto miden
 fn known(name: &str) -> String {
     let count = name.chars().count();
@@ -103,17 +108,21 @@ fn known(name: &str) -> String {
     let words = name.split_whitespace().map(|word| {
         let plain = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
         // Un signo suelto no dice nada, y si se tapa parece otro
-        if plain.is_empty() || WORDS.contains(&&*plain) || plain.parse::<u8>().is_ok() { word.to_owned() } else { "·".repeat(word.chars().count()) }
+        if plain.is_empty() || WORDS.contains(&&*plain) { word.to_owned() } else if plain.parse::<u8>().is_ok() { digits(word) } else { "·".repeat(word.chars().count()) }
     });
     words.collect::<Vec<_>>().join(" ")
 }
+
+/// Los sitios que se siguen y sus partes. De los demás no hay que apuntar por dónde andas.
+const SITES: &[&str] = &["claude.ai", "chatgpt.com"];
+const PARTS: &[&str] = &["", "-", "c", "chat", "chats", "code", "codex", "g", "index.html", "library", "local", "new", "project", "projects", "recents", "settings", "task", "tasks"];
 
 /// De una dirección, la forma: el sitio y el primer tramo del camino
 fn address(value: &str) -> String {
     match value.split_once("://") {
         Some((scheme, rest)) if scheme.len() < 12 => {
             let path: Vec<_> = rest.split(['?', '#']).next().unwrap_or_default().split('/').collect();
-            let shown = path.iter().enumerate().map(|(n, part)| if n < 2 && part.len() < 24 { (*part).to_owned() } else { "·".repeat(part.chars().count().min(40)) });
+            let shown = path.iter().enumerate().map(|(n, part)| if if n == 0 { SITES.contains(part) || part.len() < 2 } else { n == 1 && PARTS.contains(part) } { (*part).to_owned() } else { "·".repeat(part.chars().count().min(40)) });
             format!("{scheme}://{}", shown.collect::<Vec<_>>().join("/"))
         }
         _ => value.chars().count().to_string(),
@@ -149,7 +158,9 @@ mod tests {
         assert_eq!(known("Más opciones de Regalo para Ana"), "Más opciones de ······ ···· ···");
         assert_eq!(known("Regalo — Claude"), "······ — Claude");
         assert_eq!(address("https://chatgpt.com/c/6a4b-22"), "https://chatgpt.com/c/·······");
+        assert_eq!(address("https://intranet.miempresa.es/ana/nominas"), "https://·····················/···/·······");
         assert_eq!(address("hola qué tal"), "12");
+        assert_eq!((digits("12m 43s"), known("PIN 45")), ("00m 00s".into(), "··· 00".into()));
         let at = |address: &str| place(&Node { kind: DOCUMENT, value: address.into(), ..Node::default() });
         assert_eq!((at("https://claude.ai/code/new?q=hola"), at("https://claude.ai/chat/6a4b-22"), at("app://-/index.html")), ("-code-new".into(), "-chat".into(), String::new()));
     }

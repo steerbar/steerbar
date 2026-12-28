@@ -7,11 +7,11 @@ let firstStep = 0
 
 const STEPS = [
   {
-    data: () => [plugin, devices?.claude],
+    data: () => [plugin, devices?.claude, terminal],
     draw() {
       const ok = plugin === 'ok'
-      const text = ok ? tr('setup.connected')
-        : devices && !devices.claude ? tr('setup.noClaude')
+      const text = ok ? tr(onlyTerminal() ? 'setup.connectedTerminal' : 'setup.connected')
+        : devices && !devices.claude && !terminal ? tr('setup.noClaude')
           : tr('setup.claude')
       return [
         ...languageChoices(),

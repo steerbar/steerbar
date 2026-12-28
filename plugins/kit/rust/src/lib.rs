@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::{process, thread};
 
 use base64::prelude::*;
@@ -35,7 +36,8 @@ pub enum News {
     New { id: String, text: String },
     /// Ha contestado a un permiso o a una pregunta. `answer` es `null` si no se le ha podido enseñar.
     Answer { session: String, request: String, answer: Value },
-    /// Lo que hacen los demás agentes, para los plugins que escuchan
+    /// Lo que hacen los demás agentes, para los plugins que escuchan. A cualquiera le llega así también
+    /// `{ "type": "language", "language": "en" }` si la persona cambia el idioma de la tarjeta.
     Heard(Value),
 }
 
@@ -53,6 +55,14 @@ impl News {
     }
 }
 
+/// Apunta el idioma nuevo, si la noticia es esa
+fn follow(language: &Mutex<String>, news: &News) {
+    let News::Heard(news) = news else { return };
+    if news["type"] == "language" {
+        *language.lock().unwrap_or_else(PoisonError::into_inner) = news["language"].as_str().unwrap_or_default().to_owned();
+    }
+}
+
 #[derive(Default)]
 struct Told {
     set: Map<String, Value>,
@@ -63,6 +73,7 @@ pub struct Steerbar {
     /// Donde el plugin puede guardar lo suyo. Su propia carpeta no se toca: si cambia, Steerbar
     /// lo para hasta que la persona lo dé por bueno.
     pub data: PathBuf,
+    language: Arc<Mutex<String>>,
     told: HashMap<String, Told>,
     out: Box<dyn Write + Send>,
 }
@@ -76,19 +87,29 @@ impl Steerbar {
         }
         let hello: Value = serde_json::from_str(&hello).unwrap_or_default();
         let (send, news) = channel();
+        let steerbar = Self::to(io::stdout(), &hello);
+        let language = steerbar.language.clone();
         thread::spawn(move || {
             for line in io::stdin().lock().lines().map_while(Result::ok) {
                 if let Some(news) = News::read(&line) {
+                    follow(&language, &news);
                     let _ = send.send(news);
                 }
             }
             process::exit(0);
         });
-        (Self::to(io::stdout(), hello["data"].as_str().unwrap_or_default().into()), news)
+        (steerbar, news)
     }
 
-    fn to(out: impl Write + Send + 'static, data: PathBuf) -> Self {
-        Self { data, told: HashMap::new(), out: Box::new(out) }
+    fn to(out: impl Write + Send + 'static, hello: &Value) -> Self {
+        let of = |name: &str| hello[name].as_str().unwrap_or_default().to_owned();
+        Self { data: of("data").into(), language: Arc::new(Mutex::new(of("language"))), told: HashMap::new(), out: Box::new(out) }
+    }
+
+    /// En qué idioma está la tarjeta: `es`, `en`… Es siempre el de ahora: si la persona lo cambia, llega
+    /// además una [`News::Heard`]. Lo que ya se haya contado sigue como estaba hasta que se vuelva a contar.
+    pub fn language(&self) -> String {
+        self.language.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn tell(&mut self, news: &Value) {
@@ -187,7 +208,7 @@ mod tests {
     #[test]
     fn solo_sale_lo_que_cambia() {
         let paper = Paper::default();
-        let mut steerbar = Steerbar::to(paper.clone(), PathBuf::new());
+        let mut steerbar = Steerbar::to(paper.clone(), &Value::Null);
         steerbar.session("1", json!({ "name": "Una", "status": "busy" }), "Hola");
         steerbar.session("1", json!({ "name": "Una", "status": "busy" }), "Hola");
         steerbar.session("1", json!({ "name": "Una", "status": "idle" }), "");
@@ -200,7 +221,7 @@ mod tests {
     #[test]
     fn se_despide_una_vez_de_las_que_ya_no_estan() {
         let paper = Paper::default();
-        let mut steerbar = Steerbar::to(paper.clone(), PathBuf::new());
+        let mut steerbar = Steerbar::to(paper.clone(), &Value::Null);
         steerbar.session("1", json!({}), "");
         steerbar.session("2", json!({}), "");
         paper.take();
@@ -213,13 +234,25 @@ mod tests {
     #[test]
     fn las_capturas_y_el_uso_van_como_los_espera_la_app() {
         let paper = Paper::default();
-        let mut steerbar = Steerbar::to(paper.clone(), PathBuf::new());
+        let mut steerbar = Steerbar::to(paper.clone(), &Value::Null);
         steerbar.image("1", "i1", "image/png", "Captura", b"hola");
         steerbar.usage(json!([{ "kind": "five_hour", "percentUsed": 40 }]));
         assert_eq!(paper.take(), [
             json!({ "type": "image", "session": "1", "id": "i1", "mime": "image/png", "tool": "Captura", "data": "aG9sYQ==" }),
             json!({ "type": "usage", "limits": [{ "kind": "five_hour", "percentUsed": 40 }] }),
         ]);
+    }
+
+    #[test]
+    fn sabe_en_que_idioma_esta_la_tarjeta_aunque_cambie() {
+        let steerbar = Steerbar::to(Paper::default(), &json!({ "type": "hello", "api": 1, "language": "es", "data": "datos" }));
+        assert_eq!((steerbar.language(), &steerbar.data), ("es".to_owned(), &PathBuf::from("datos")));
+        for (line, now) in [(r#"{"type":"now","sessions":[]}"#, "es"), (r#"{"type":"language","language":"en"}"#, "en")] {
+            let news = News::read(line).unwrap();
+            follow(&steerbar.language, &news);
+            assert_eq!(steerbar.language(), now);
+            assert!(matches!(news, News::Heard(_)), "y además le llega");
+        }
     }
 
     #[test]

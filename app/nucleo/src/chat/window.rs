@@ -11,7 +11,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, Co
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint};
 use windows::core::{BOOL, BSTR, PWSTR, Result};
 
 use super::page::{COMPOSER, Node, Spot};
@@ -74,7 +74,7 @@ impl Eyes {
 
     pub fn read(&mut self, window: isize) -> Option<Node> {
         let whole = unsafe { self.automation.ElementFromHandle(HWND(window as _)).and_then(|one| one.BuildUpdatedCache(&self.wanted)) };
-        Some(node(&whole.ok()?))
+        Some(node(&whole.ok()?, 0, &mut MAX_BOXES.clone()).alone())
     }
 
     /// Pedirle que enseñe el cuadro de escribir, que siempre está a la vista, no mueve nada, y hace
@@ -96,6 +96,25 @@ impl Eyes {
         unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).and_then(|button| button.Invoke()) }.map_err(sorry)
     }
 
+    /// Está en una página metida dentro de la suya: de esas, [`Node::alone`] tampoco enseña nada
+    fn is_embedded(&self, one: &IUIAutomationElement) -> bool {
+        let up = |walker: &IUIAutomationTreeWalker, one: &IUIAutomationElement| unsafe { walker.GetParentElement(one) }.ok();
+        let Ok(walker) = (unsafe { self.automation.ControlViewWalker() }) else { return true };
+        let (mut at, mut within) = (up(&walker, one), false);
+        for _ in 0..DEEPEST {
+            let Some(here) = at else { return false };
+            if unsafe { here.CurrentControlType() }.is_ok_and(|kind| kind == UIA_DocumentControlTypeId) {
+                let address = unsafe { here.GetCurrentPropertyValue(UIA_ValueValuePropertyId) }.map(|value| value.to_string()).unwrap_or_default();
+                if within && address.contains("://") {
+                    return true;
+                }
+                within = true;
+            }
+            at = up(&walker, &here);
+        }
+        true
+    }
+
     fn composer(&self, window: isize, nth: usize) -> Result<IUIAutomationElement> {
         self.find(window, UIA_EditControlTypeId, nth, |one| unsafe { one.CurrentClassName() }.is_ok_and(|class| class.to_string().contains(COMPOSER)))
     }
@@ -105,17 +124,22 @@ impl Eyes {
         unsafe {
             let same = self.automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))?;
             let all = self.automation.ElementFromHandle(HWND(window as _))?.FindAll(TreeScope_Descendants, &same)?;
-            let found = (0..all.Length()?).filter_map(|n| all.GetElement(n).ok()).filter(|one| fits(one)).nth(nth);
+            let found = (0..all.Length()?).filter_map(|n| all.GetElement(n).ok()).filter(|one| fits(one) && !self.is_embedded(one)).nth(nth);
             found.ok_or_else(|| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "no encuentro su cuadro de escribir"))
         }
     }
 }
 
-fn node(one: &IUIAutomationElement) -> Node {
+/// Una ventana de verdad tiene unos miles de cajas, y no llega a cien una dentro de otra
+const MAX_BOXES: usize = 60_000;
+const DEEPEST: usize = 250;
+
+/// `left` es cuántas quedan por leer
+fn node(one: &IUIAutomationElement, depth: usize, left: &mut usize) -> Node {
     let text = |s: Result<BSTR>| s.map(|s| s.to_string()).unwrap_or_default();
     unsafe {
         let children = one.GetCachedChildren().ok();
-        let count = children.as_ref().and_then(|all| all.Length().ok()).unwrap_or(0);
+        let count = if depth < DEEPEST { children.as_ref().and_then(|all| all.Length().ok()).unwrap_or(0) } else { 0 };
         let area = one.CachedBoundingRectangle().unwrap_or_default();
         Node {
             kind: one.CachedControlType().map_or(0, |kind| kind.0),
@@ -125,7 +149,7 @@ fn node(one: &IUIAutomationElement) -> Node {
             name: text(one.CachedName()),
             value: one.GetCachedPropertyValue(UIA_ValueValuePropertyId).map(|v| v.to_string()).unwrap_or_default(),
             area: [area.left, area.top, area.right, area.bottom],
-            children: (0..count).filter_map(|n| children.as_ref()?.GetElement(n).ok()).map(|child| node(&child)).collect(),
+            children: (0..count).map_while(|n| { *left = left.checked_sub(1)?; Some(children.as_ref()?.GetElement(n).ok().map(|child| node(&child, depth + 1, left))) }).flatten().collect(),
         }
     }
 }
@@ -134,7 +158,7 @@ fn node(one: &IUIAutomationElement) -> Node {
 fn windows_of(program: &str) -> Vec<HWND> {
     unsafe extern "system" fn add(window: HWND, all: LPARAM) -> BOOL {
         let all = unsafe { &mut *(all.0 as *mut Vec<HWND>) };
-        if unsafe { IsWindowVisible(window).as_bool() && GetWindowTextLengthW(window) > 0 } {
+        if unsafe { IsWindowVisible(window).as_bool() && GetWindowTextLengthW(window) > 0 } && !is_console(window) {
             all.push(window);
         }
         true.into()
@@ -143,6 +167,13 @@ fn windows_of(program: &str) -> Vec<HWND> {
     let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut all as isize)) };
     all.retain(|&window| program_of(window).is_some_and(|name| name.eq_ignore_ascii_case(program)));
     all
+}
+
+/// Claude Code en una consola también se llama `claude.exe`, y Windows dice que la ventana es suya
+fn is_console(window: HWND) -> bool {
+    let mut class = [0; 64];
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)]) == "ConsoleWindowClass"
 }
 
 fn program_of(window: HWND) -> Option<String> {

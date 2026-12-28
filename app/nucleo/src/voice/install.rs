@@ -121,14 +121,18 @@ fn verified(part: &Part, to: &Path, stop: &AtomicBool, tell: impl Fn(u64)) -> Re
     if got() < part.size {
         let offset = got();
         let mut curl = curl();
-        curl.args(["--fail", "--location", "--silent", "--retry", "5", "--retry-all-errors", "--continue-at", "-", "--output"]).arg(to).arg(part.url);
+        curl.args(["--fail", "--location", "--silent", "--proto", "=https", "--proto-redir", "=https", "--retry", "5", "--retry-all-errors", "--continue-at", "-", "--output"]).arg(to).arg(part.url);
         let run = curl.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         let mut run = Running(run.map_err(|e| format!("No se ha podido empezar a descargar: {e}"))?);
         let ended = loop {
             if stop.load(Ordering::Relaxed) {
                 return Err(String::new());
             }
-            tell(got().min(part.size));
+            // Lo que sobra no es lo que se ha pedido, y podría llenar el disco
+            if got() > part.size {
+                return Ok(false);
+            }
+            tell(got());
             if let Some(status) = run.0.try_wait().map_err(explain)? {
                 break status;
             }

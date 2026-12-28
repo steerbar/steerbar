@@ -1,6 +1,6 @@
-//! Lo que solo está en una ventana: el chat normal de ChatGPT y el de Claude, y los proyectos y las
-//! sesiones en la nube de Claude. No dejan nada en este ordenador, así que se leen de ella como lo haría un lector
-//! de pantalla, sin tocar la aplicación ni ponerla delante.
+//! Lo que solo está en una ventana: el chat normal de ChatGPT y el de Claude, los proyectos de Claude, y
+//! las sesiones en la nube de Claude y de Codex. No dejan nada en este ordenador, así que se leen de ella como lo
+//! haría un lector de pantalla, sin tocar la aplicación ni ponerla delante.
 
 mod claude;
 mod page;
@@ -21,7 +21,7 @@ use time::OffsetDateTime;
 
 use crate::hub::{Hub, TextPart};
 use crate::link::dir;
-use crate::note;
+use crate::{note, terminal};
 use page::{Node, Page, Spot, View};
 use window::Eyes;
 
@@ -29,6 +29,9 @@ use window::Eyes;
 const PATIENCE: Duration = Duration::from_secs(8);
 /// Cada cuánto se mira el uso en una ventana que por lo demás no hace falta leer
 const USAGE: Duration = Duration::from_secs(15);
+/// Lo que se espera a que una de Codex salga por sus archivos, si corre en este ordenador, antes de
+/// darla por una de la nube
+const SETTLE: Duration = Duration::from_secs(3);
 /// Letras por token, para el contador: la ventana no dice los de verdad
 const LETTERS: usize = 4;
 
@@ -82,8 +85,13 @@ pub fn follow(hub: &Hub, app: &'static App) {
         if first.is_none() {
             first = hub.take_first(app.id).map(|(id, text)| First { letter: Letter { id, text, written: None, pressed: false }, asked: None });
         }
-        if windows.is_empty() && let Some(first) = first.take() {
-            hub.result("nueva", &first.letter.id, "refused", &format!("abre antes la ventana de {}", app.name));
+        if windows.is_empty() && let Some(First { letter, .. }) = first.take() {
+            // Sin la app de escritorio, Claude se abre en una terminal
+            let started = if app.id == "claude" && terminal::is_installed() { terminal::start(&letter.text) } else { Err(format!("abre antes la ventana de {}", app.name)) };
+            match started {
+                Ok(()) => hub.result("nueva", &letter.id, "delivered", ""),
+                Err(reason) => hub.result("nueva", &letter.id, "refused", &reason),
+            }
         }
         let mut codex = String::new();
         // Quieta y tapada puede ponerse a trabajar sola, así que también se le pregunta de vez en cuando
@@ -149,10 +157,11 @@ pub fn follow(hub: &Hub, app: &'static App) {
                     seen = "con una conversación";
                     pages
                 }
-                View::Codex(title) => {
-                    codex = title;
+                View::Codex(page) => {
+                    codex.clone_from(&page.title);
                     seen = "con una conversación de Codex";
-                    vec![]
+                    let begun = page.folded || !page.mine.is_empty() || !page.said.is_empty();
+                    if begun { vec![page] } else { vec![] }
                 }
                 View::Blank(_) => {
                     seen = "con una conversación sin empezar";
@@ -167,8 +176,10 @@ pub fn follow(hub: &Hub, app: &'static App) {
             let mut now_open = Vec::new();
             for (n, page) in pages.into_iter().enumerate() {
                 let same = talks.iter().position(|talk| talk.is_same(&page));
-                if hub.has_another(app.id, &page.title, |id| same.is_some_and(|n| talks[n].id == id)) {
-                    seen = "con una conversación que ya se sigue de otra forma";
+                let is_mine = |id: &str| same.is_some_and(|n| talks[n].id == id);
+                // Una de Codex recién empezada aún no tiene el mismo título en los dos sitios
+                if hub.has_another(app.id, &page.title, is_mine) || (page.codex && page.mine.first().is_some_and(|first| hub.has_begun(app.id, first, is_mine))) {
+                    seen = if page.codex { "con una conversación de Codex de este ordenador" } else { "con una conversación que ya se sigue de otra forma" };
                     continue;
                 }
                 let mut talk = same.map_or_else(|| Talk::new(app, &page), |n| talks.remove(n));
@@ -180,7 +191,7 @@ pub fn follow(hub: &Hub, app: &'static App) {
                 }
                 talk.post(hub, &mut eyes, window);
                 // El chat de un proyecto, al lado de un hilo, solo sale si se mueve
-                talk.shown |= n + 1 == last || talk.count > 0;
+                talk.shown |= (n + 1 == last || talk.count > 0) && (!talk.page.codex || talk.met.elapsed() > SETTLE);
                 if talk.shown {
                     talk.tell(hub);
                 }
@@ -279,6 +290,8 @@ struct Talk {
     id: String,
     /// Sale en la tarjeta
     shown: bool,
+    /// Desde cuándo se la ve
+    met: Instant,
     page: Page,
     turn: Option<Turn>,
     /// Lo que ha ido haciendo en este turno, si la ventana lo dice
@@ -312,9 +325,9 @@ struct Turn {
 impl Talk {
     fn new(app: &'static App, page: &Page) -> Self {
         // Lo que ya estaba escrito no es una novedad: el primer turno será el que empiece ahora
-        let page = Page { title: page.title.clone(), chat: page.chat, mine: page.mine.clone(), ..Page::default() };
+        let page = Page { title: page.title.clone(), chat: page.chat, codex: page.codex, mine: page.mine.clone(), ..Page::default() };
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        Self { app, id: format!("ventana-{:x}{}", now(), COUNT.fetch_add(1, Ordering::Relaxed)), shown: false, page, turn: None, steps: Vec::new(), count: 0, tokens: 0, letters: VecDeque::new(), told: Map::new(), said: Default::default() }
+        Self { app, id: format!("ventana-{:x}{}", now(), COUNT.fetch_add(1, Ordering::Relaxed)), shown: false, met: Instant::now(), page, turn: None, steps: Vec::new(), count: 0, tokens: 0, letters: VecDeque::new(), told: Map::new(), said: Default::default() }
     }
 
     /// Al empezar, ChatGPT tarda un poco en ponerle título
@@ -322,9 +335,9 @@ impl Talk {
         self.page.title == page.title || (page.mine.len() <= 2 && !page.mine.is_empty() && self.page.mine.first() == page.mine.first())
     }
 
-    /// Como el chat de ChatGPT: lo que dice va creciendo y mientras tanto no admite otro mensaje
+    /// Como el chat de ChatGPT: contesta de un tirón, y lo que dice va creciendo
     fn live(&self) -> bool {
-        self.app.live || self.page.chat
+        self.app.is_live(&self.page)
     }
 
     fn busy(&self) -> bool {
@@ -337,8 +350,15 @@ impl Talk {
     }
 
     fn see(&mut self, mut page: Page, now: i64) {
-        let live = self.app.live || page.chat;
-        let asked = live && page.mine != self.page.mine && page.mine.len() >= self.page.mine.len();
+        let live = self.app.is_live(&page);
+        // Encogida no enseña lo que se ha dicho: vale lo que ya se sabía, menos si es que empieza otro turno
+        if page.folded {
+            page.mine.clone_from(&self.page.mine);
+            if self.busy() || !page.busy {
+                page.said.clone_from(&self.page.said);
+            }
+        }
+        let asked = live && !self.page.folded && page.mine != self.page.mine && page.mine.len() >= self.page.mine.len();
         if !self.busy() && (page.busy || asked) {
             self.count += 1;
             self.steps.clear();
@@ -357,6 +377,10 @@ impl Talk {
             if !busy && sure && (words || now - turn.at > 10_000) {
                 turn.end = now;
                 self.tokens += letters(&page) / LETTERS;
+                // Lo último que se le vio no es su respuesta. Saldrá al desplegarla.
+                if page.folded {
+                    page.said.clear();
+                }
             }
         }
         // Una palabra suelta, como «Thinking…», es que está pensando
@@ -381,11 +405,12 @@ impl Talk {
             hub.result(&self.id, &text("id"), "queued", "");
             self.letters.push_back(Letter { id: text("id"), text: text("text"), written: None, pressed: false });
         }
-        let (busy, live, page, name) = (self.busy(), self.live(), &self.page, self.app.name);
+        // Mientras contestan no admiten otro mensaje. Codex, sí, pero cambiaría lo que está haciendo.
+        let (wait, page, name) = (self.busy() && (self.live() || self.page.codex), &self.page, self.app.name);
         let Some(letter) = self.letters.front_mut() else { return };
         let is_it = |text: &str| text.split_whitespace().eq(letter.text.split_whitespace());
         let outcome = match &letter.written {
-            None if busy && live => return,
+            None if wait => return,
             None if !page.draft.is_empty() => Err(format!("Tienes algo a medio escribir en {name}. Mándalo o bórralo, y vuelve a intentarlo")),
             None => match eyes.write(window, page.composer, &letter.text) {
                 Ok(()) => return letter.written = Some((Instant::now(), page.clone())),
@@ -444,6 +469,7 @@ impl Talk {
             "title": self.page.title,
             "model": self.page.model,
             "local": self.page.local,
+            "cloud": self.page.codex,
             "status": if busy { "busy" } else { "idle" },
             "waitingFor": "",
             "turn": turn.map(|t| json!({ "id": t.id, "at": t.at, "end": t.end, "reason": if t.end > 0 { "answer" } else { "" } })),
@@ -496,11 +522,17 @@ impl Talk {
 }
 
 impl App {
+    fn is_live(&self, page: &Page) -> bool {
+        (self.live || page.chat) && !page.codex
+    }
+
     /// El botón de enviar: el que ha aparecido al escribir
     fn send<'a>(&self, page: &'a Page, before: &Page) -> Option<&'a Spot> {
-        let new = page.buttons.iter().find(|b| !before.buttons.iter().any(|old| old.name == b.name))?;
+        let is_send = |b: &Spot| SEND.iter().any(|word| b.name.to_lowercase().contains(word));
+        // El de Codex puede llamarse así también con el cuadro vacío
+        let new = page.buttons.iter().find(|b| (page.codex && is_send(b)) || !before.buttons.iter().any(|old| old.name == b.name))?;
         // En Claude hay más botones alrededor
-        (self.live || SEND.iter().any(|word| new.name.to_lowercase().contains(word))).then_some(new)
+        (self.live || is_send(new)).then_some(new)
     }
 }
 
@@ -571,6 +603,56 @@ mod tests {
         talk.see(chat(&["hola", "gracias"], &[], false), 2000);
         talk.see(chat(&["hola", "gracias"], &["De nada."], false), 4000);
         assert_eq!(talk.state()["final"], json!({ "text": "De nada.", "at": 4000 }));
+    }
+
+    #[test]
+    fn una_de_codex_en_la_nube() {
+        let codex = |said: &[&str], doing: &str, busy| Page { codex: true, doing: doing.into(), ..page("El salto", &["arréglalo"], said, busy) };
+        let mut talk = Talk::new(&CHATGPT, &codex(&[], "", true));
+        talk.see(codex(&["Voy."], "Leyendo el código", true), 1000);
+        let state = talk.state();
+        assert_eq!((&state["status"], &state["tools"][0]["input"]["description"], &state["pace"]["phase"]), (&json!("busy"), &json!("Leyendo el código"), &json!("")));
+        // Entre un paso y otro dice algo, y sigue siendo el mismo turno
+        talk.see(codex(&["Voy.", "Ya lo veo."], "", true), 2000);
+        assert_eq!((&talk.state()["pace"]["phase"], &talk.state()["tools"][0]["end"]), (&json!("think"), &json!(2000)));
+        // Un momento sin el botón de parar no es que haya acabado
+        talk.see(codex(&["Voy.", "Ya lo veo."], "", false), 3000);
+        assert!(talk.busy());
+        talk.see(codex(&["Voy.", "Ya lo veo."], "Probando el salto", true), 4000);
+        talk.see(codex(&["Arreglado."], "", false), 5000);
+        talk.see(codex(&["Arreglado."], "", false), 6000);
+        assert_eq!((talk.count, &talk.state()["final"]), (1, &json!({ "text": "Arreglado.", "at": 6000 })));
+        // Subir a leer algo antiguo no es escribirle
+        talk.see(Page { mine: vec!["hola".into(), "arréglalo".into()], ..codex(&["Arreglado."], "", false) }, 7000);
+        assert!(!talk.busy());
+    }
+
+    #[test]
+    fn encogida_sigue_siendo_la_misma() {
+        let whole = |said: &[&str], busy| Page { codex: true, ..page("El salto", &["arréglalo"], said, busy) };
+        let folded = |busy| Page { codex: true, folded: true, ..page("El salto", &[], &[], busy) };
+        let mut talk = Talk::new(&CHATGPT, &whole(&[], true));
+        talk.see(whole(&["Voy."], true), 1000);
+        assert!(talk.is_same(&folded(true)));
+        talk.see(folded(true), 2000);
+        assert_eq!((talk.busy(), &talk.page.said[..], talk.page.mine.len()), (true, &["Voy.".to_owned()][..], 1));
+        // Acaba sin que se vea qué ha dicho, y se sabe al desplegarla
+        talk.see(folded(false), 3000);
+        talk.see(folded(false), 4000);
+        assert_eq!((talk.busy(), &talk.state()["final"]), (false, &Value::Null));
+        talk.see(whole(&["Arreglado."], false), 5000);
+        assert_eq!((talk.count, &talk.state()["final"]), (1, &json!({ "text": "Arreglado.", "at": 4000 })));
+        // Si se pone otra vez, lo de antes ya no es lo que dice
+        talk.see(folded(false), 6000);
+        assert_eq!(talk.state()["final"]["text"], "Arreglado.");
+        talk.see(folded(true), 7000);
+        assert_eq!((talk.count, talk.busy(), talk.page.said.len()), (2, true, 0));
+
+        // Un chat normal que se despliega no es que le hayas escrito
+        let mut talk = Talk::new(&CHATGPT, &Page { folded: true, ..page("Pan", &[], &[], false) });
+        talk.see(Page { folded: true, ..page("Pan", &[], &[], false) }, 1000);
+        talk.see(page("Pan", &["hola"], &["¡Hola!"], false), 2000);
+        assert_eq!(talk.count, 0);
     }
 
     #[test]

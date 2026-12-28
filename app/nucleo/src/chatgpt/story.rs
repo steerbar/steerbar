@@ -111,8 +111,10 @@ pub struct Story {
     pace: Pace,
     /// La pregunta que espera tu respuesta en ChatGPT: la llamada y lo que pregunta
     asking: Option<(String, Vec<Value>)>,
-    /// La llamada con la que maneja el ordenador, y hasta cuándo hay que dejarle sitio
-    driving: Option<(String, i64)>,
+    /// Las llamadas con las que maneja el ordenador y no han acabado
+    driving: Vec<String>,
+    /// Hasta cuándo se le deja sitio después de la última
+    drove: i64,
     /// Las que deja hechas sin pararse. Se contestan con un mensaje cualquiera.
     questions: Vec<Value>,
     /// Cuándo se hizo la última consulta al modelo y qué ha contestado hasta ahora
@@ -265,13 +267,17 @@ impl Story {
             ("event_msg", "user_message") => self.hear(text(&p["message"]), ""),
             ("event_msg", "agent_message") => self.say(text(&p["message"]), at, at),
             ("response_item", "function_call") => {
-                self.drive(text(&p["call_id"]), text(&p["arguments"]));
-                let input = serde_json::from_str(text(&p["arguments"])).unwrap_or_default();
-                self.call(text(&p["call_id"]), &full_name(p), input, at);
+                let (name, written) = (full_name(p), text(&p["arguments"]));
+                if if code::is_typing(&name) { code::calls_sky(written) } else { code::drives(written) } {
+                    self.driving.push(text(&p["call_id"]).to_owned());
+                }
+                self.call(text(&p["call_id"]), &name, serde_json::from_str(written).unwrap_or_default(), at);
             }
             ("response_item", "custom_tool_call") if text(&p["name"]) == "exec" => {
                 let call = text(&p["call_id"]);
-                self.drive(call, text(&p["input"]));
+                if code::drives(text(&p["input"])) {
+                    self.driving.push(call.to_owned());
+                }
                 for (n, one) in code::calls(text(&p["input"])).into_iter().enumerate() {
                     self.begin(&format!("{call}#{n}"), call, &one.name, &one.input, at);
                 }
@@ -331,7 +337,8 @@ impl Story {
     fn turn_ended(&mut self, reason: &str, last: &str, at: i64) {
         self.pace.enter("", at);
         self.asking = None;
-        self.driving = None;
+        self.driving.clear();
+        self.drove = 0;
         for tool in self.tools.iter_mut().filter(|t| t.end == 0) {
             (tool.end, tool.status) = (at, "stopped");
         }
@@ -417,18 +424,17 @@ impl Story {
 
     /// Está usando el ordenador. Entre un clic y el siguiente se lo piensa, y ahí tampoco hay que estorbarle.
     pub fn is_driving(&self, now: i64) -> bool {
-        self.driving.as_ref().is_some_and(|(_, until)| now < *until)
+        self.is_clicking() || now < self.drove
+    }
+
+    /// Y además lo está haciendo ahora mismo: la llamada no ha acabado
+    pub fn is_clicking(&self) -> bool {
+        !self.driving.is_empty()
     }
 
     fn call(&mut self, id: &str, name: &str, input: Value, at: i64) {
         self.begin(id, id, name, &input, at);
         self.pace.enter("tool", at);
-    }
-
-    fn drive(&mut self, call: &str, program: &str) {
-        if drives(program) {
-            self.driving = Some((call.to_owned(), i64::MAX));
-        }
     }
 
     fn begin(&mut self, id: &str, call: &str, name: &str, input: &Value, at: i64) {
@@ -503,11 +509,15 @@ impl Story {
     fn returned(&mut self, call: &str, output: &Value, at: i64) {
         let said = output.as_str().map_or_else(|| parts(output), str::to_owned);
         self.asking.take_if(|(asked, _)| asked == call);
-        if let Some((_, until)) = self.driving.as_mut().filter(|(driving, _)| driving == call) {
-            *until = at + BETWEEN_CLICKS;
-        }
         // El programa o el comando siguen: avisará cuando acaben
         let going = said.starts_with("Script running") || said.contains("Process running with session ID");
+        if let Some(n) = self.driving.iter().position(|driving| driving == call) {
+            self.drove = at + BETWEEN_CLICKS;
+            // Sin nombre, la que se ha quedado en segundo plano: acaba cuando lo diga una espera
+            if going { self.driving[n].clear() } else { _ = self.driving.remove(n) }
+        } else if !going && self.tools.iter().any(|tool| tool.call == call && tool.name == "mcp__codex__wait") {
+            self.driving.retain(|driving| !driving.is_empty());
+        }
         let status = match &*said {
             said if said.starts_with("aborted by user") => "stopped",
             said if said.contains("CreateProcess") && said.contains("Rejected(") => "denied",
@@ -529,6 +539,9 @@ impl Story {
 
     /// Una imagen escrita como `data:image/png;base64,…`, o solo la parte del final
     fn picture(&mut self, id: &str, data: &str, at: i64) {
+        if data.len() > MAX_PICTURE {
+            return;
+        }
         let (head, body) = data.split_once(";base64,").unwrap_or(("data:image/png", data));
         let (Some(mime), Ok(bytes)) = (head.strip_prefix("data:"), BASE64_STANDARD.decode(body)) else { return };
         if bytes.is_empty() || !mime.starts_with("image/") {
@@ -547,14 +560,8 @@ impl Story {
 /// Lo que puede pensarse el siguiente clic
 const BETWEEN_CLICKS: i64 = 60_000;
 
-/// Maneja el ordenador con programas que llaman a `sky`: `await sky.click({ … })`
-fn drives(program: &str) -> bool {
-    program.match_indices("sky.").any(|(n, sky)| {
-        let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let (before, after) = (&program[..n], &program[n + sky.len()..]);
-        after.trim_start_matches(name).starts_with('(') && after.starts_with(name) && !before.ends_with(|c| name(c) || c == '.')
-    })
-}
+/// Escrita en base64 ocupa un tercio más: son capturas de hasta 8 MB
+const MAX_PICTURE: usize = 11 * 1024 * 1024;
 
 /// Una pregunta como las espera la tarjeta. Las opciones pueden venir solas o con su explicación.
 fn question(title: &Value, options: &Value) -> Value {
@@ -819,11 +826,15 @@ mod tests {
     fn deja_sitio_mientras_usa_el_ordenador() {
         let mut one = story(&[program(1, "k1", "await tools.mcp__node_repl__js({ code: 'await sky.click({ x: 1, y: 2 })' })")]);
         assert!(one.is_driving(START + 3_600_000), "mientras no acabe");
+        one.take(&program(2, "k2", "const { click } = sky; click()"));
+        one.take(&output(3, "k2", json!("ok")));
+        assert!(one.is_clicking(), "ha acabado la segunda, pero la primera no");
         one.take(&output(10, "k1", json!("ok")));
-        assert!(one.is_driving(START + 40_000) && !one.is_driving(START + 71_000), "y un rato después");
+        assert!(!one.is_clicking() && one.is_driving(START + 40_000) && !one.is_driving(START + 71_000), "y un rato después");
         one.take(&event(20, "task_complete", json!({})));
         assert!(!one.is_driving(START + 21_000));
-        assert!(!["cat sky.txt", "whisky.beber()", "a.sky.b()", "sky.(1)", "sky"].into_iter().any(drives));
+        one.take(&program(30, "k3", "await tools.exec_command({ cmd: 'rg sky src' })"));
+        assert!(!one.is_clicking() && !one.is_driving(START + 31_000), "buscar una palabra no mueve el ratón");
     }
 
     #[test]

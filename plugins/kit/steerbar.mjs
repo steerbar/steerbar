@@ -9,13 +9,15 @@
 //
 // Steerbar abre tu programa y habláis por líneas de JSON; este archivo pone las líneas. Cuenta cada
 // conversación entera las veces que quieras: a la app solo le va lo que cambia.
-import { createInterface } from 'node:readline'
+import { randomBytes } from 'node:crypto'
 
 // Por la salida normal se habla con la app. Lo que apuntes tú va a registro.txt, en tu carpeta de datos
 for (const name of ['log', 'info', 'debug']) console[name] = console.error
 
 /** Lo que se espera a que un mensaje se dé por entregado si tu función sigue trabajando con él */
 const LONG = 1500
+/** Si tu programa se vuelve a abrir, lo que pida no puede llamarse como algo que ya pidió antes */
+const RUN = randomBytes(4).toString('hex')
 const tell = news => process.stdout.write(JSON.stringify(news) + '\n')
 
 /**
@@ -50,6 +52,7 @@ class Steerbar {
     this.data = hello.data
     /** La versión de Steerbar */
     this.version = hello.version
+    /** En qué idioma está la tarjeta: `es`, `en`… Es siempre el de ahora: si la persona lo cambia, te avisa `language`. */
     this.language = hello.language
   }
 
@@ -95,7 +98,7 @@ class Steerbar {
    * @returns {Promise<{action:'once'|'session'|'always'|'deny'|'answer'|'app', text?:string, answers?:object}|null>}
    *   `null` si ya no hace falta o no se ha podido enseñar. `app` es que prefiere contestar en tu agente.
    */
-  ask(session, request, id = 'p' + ++this.#count) {
+  ask(session, request, id = `p${RUN}-${++this.#count}`) {
     return new Promise(done => {
       this.#asked.set(id, done)
       tell({ type: 'ask', session, id, request })
@@ -109,7 +112,7 @@ class Steerbar {
   }
 
   /** Enseña una captura. `data` es la imagen en base64 o en bytes. */
-  image(session, data, { id = 'i' + ++this.#count, mime = 'image/png', tool = '' } = {}) {
+  image(session, data, { id = `i${RUN}-${++this.#count}`, mime = 'image/png', tool = '' } = {}) {
     tell({ type: 'image', session, id, mime, tool, data: typeof data === 'string' ? data : Buffer.from(data).toString('base64') })
   }
 
@@ -128,6 +131,9 @@ class Steerbar {
    *
    * De los demás, si tu plugin escucha: `change` (conversación, lo que ha cambiado), `gone` (conversación),
    * `request` (permiso o pregunta) y `closed` (permiso o pregunta, quién la ha resuelto).
+   *
+   * De la tarjeta: `language` (idioma), si la persona lo cambia. Lo que ya habías contado sigue como estaba
+   * hasta que lo vuelvas a contar.
    */
   on(what, ear) {
     this.#ears.set(what, [...this.#ears.get(what) ?? [], ear])
@@ -163,6 +169,7 @@ class Steerbar {
   hear(news) {
     switch (news.type) {
       case 'message': case 'new': this.#deliver(news); break
+      case 'language': this.#emit('language', this.language = news.language); break
       case 'answer': {
         const done = this.#asked.get(news.request)
         this.#asked.delete(news.request)
@@ -208,12 +215,20 @@ class Steerbar {
 /** Espera a que Steerbar salude y se queda escuchándola. Cuando ella se cierra, tu programa termina. */
 export function open() {
   return new Promise(ready => {
-    let app
-    createInterface({ input: process.stdin }).on('line', line => {
+    let app, rest = ''
+    const take = line => {
       let news
       try { news = JSON.parse(line) } catch { return }
+      if (!news || typeof news !== 'object') return
       if (app) app.hear(news)
       else ready(app = new Steerbar(news))
+    }
+    // Cada línea acaba en \n y en nada más: `readline` también parte por otros signos, que pueden ir en un texto
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', part => {
+      const lines = (rest + part).split('\n')
+      rest = lines.pop()
+      lines.forEach(take)
     }).on('close', () => process.exit(0))
     process.stdout.on('error', () => process.exit(0))
   })

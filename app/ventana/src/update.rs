@@ -8,11 +8,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{env, fs, io, thread};
 
 use minisign_verify::{PublicKey, Signature};
 use steerbar_nucleo::{curl, data_dir, note};
+
+use crate::desktop::confirm;
 
 /// Con esta clave se comprueba la firma. La que firma no está en el programa ni en el código.
 const KEY: &str = include_str!("../firma.pub");
@@ -196,12 +199,39 @@ fn open(program: &Path) -> io::Result<()> {
     Command::new(program).args([AFTER, &process::id().to_string()]).spawn().map(drop)
 }
 
-/// Han abierto otro Steerbar estando este en marcha. Si es otro programa, por ejemplo una versión
-/// recién descargada, se abre ese y este se cierra.
-pub fn give_way(args: &[String]) -> bool {
-    let (Some(other), Ok(here)) = (args.first().map(PathBuf::from), env::current_exe()) else { return false };
+/// Han abierto otro Steerbar estando este en marcha: dónde está, si es otro programa y no este mismo
+pub fn another(args: &[String]) -> Option<PathBuf> {
+    let (other, here) = (PathBuf::from(args.first()?), env::current_exe().ok()?);
     let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
-    other.is_absolute() && other.exists() && !same(&other, &here) && open(&other).is_ok()
+    (other.is_absolute() && other.is_file() && !same(&other, &here)).then_some(other)
+}
+
+/// Por ejemplo una versión recién descargada. Se abre esa y esta se cierra. El aviso lo puede mandar
+/// cualquier programa, así que solo se le hace caso sin preguntar si trae la firma de una versión posterior.
+pub fn give_way(other: &Path) -> bool {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    let Ok(_held) = hold(other) else { return false };
+    let signed = other.file_name().is_some_and(|name| name == PROGRAM) && other.parent().is_some_and(|dir| matches!(waiting(dir, KEY, env!("CARGO_PKG_VERSION")), Ok(Some(_))));
+    if !signed {
+        if ASKING.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let yes = confirm(&crate::language::startup()["tray.another"].replace("{path}", &other.display().to_string()));
+        ASKING.store(false, Ordering::SeqCst);
+        if !yes {
+            return false;
+        }
+    }
+    open(other).is_ok()
+}
+
+/// Mientras se tenga, nadie puede cambiar el archivo por otro
+fn hold(program: &Path) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    options.open(program)
 }
 
 /// Recién abierto en lugar de otro Steerbar, espera a que ese termine de cerrarse
@@ -274,6 +304,26 @@ qJ4m9VG0oQtbvBAo1o4zTNvTx2nq704qSBsDBHtXYErZtFBGhfZ35IRNdr0rnn4Ls2HZHYqcfICky/1k
         fs::write(&program, "programa nuevo").unwrap();
         fs::write(&signature, SIGNATURE.replace("0.3.0", "9.9.9")).unwrap();
         assert!(waiting(&dir, TEST_KEY, "0.2.0").is_err(), "la versión cambiada");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn otro_steerbar_es_un_archivo_que_no_sea_este() {
+        let dir = folder("otro");
+        let other = dir.join("Steerbar.exe");
+        let ask = |path: &Path| another(&[path.display().to_string()]);
+        assert_eq!(ask(&other), None, "no está");
+        fs::write(&other, "programa").unwrap();
+        assert_eq!(ask(&other), Some(other.clone()));
+        assert_eq!(ask(&dir), None, "una carpeta");
+        assert_eq!(ask(Path::new("Steerbar.exe")), None, "sin decir dónde");
+        assert_eq!(ask(&env::current_exe().unwrap()), None, "este mismo");
+        assert_eq!(another(&[]), None);
+        if cfg!(windows) {
+            let held = hold(&other).unwrap();
+            assert!(fs::write(&other, "cambiado").is_err() && fs::remove_file(&other).is_err(), "no se cambia mientras se decide");
+            drop(held);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

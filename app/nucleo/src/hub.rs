@@ -23,6 +23,13 @@ const SILENCE: Duration = Duration::from_secs(10);
 const CONFIRM: Duration = Duration::from_secs(5);
 const KEEP_CLOSED: Duration = Duration::from_secs(12 * 3600);
 const MAX_IMAGES: usize = 12;
+/// Lo que puede llegar a contar el plugin entre todas las sesiones, para que un programa que se haga pasar por
+/// él no llene la memoria
+const MAX_SESSIONS: usize = 200;
+const MAX_REQUESTS: usize = 100;
+const MAX_TEXT: usize = 2 * 1024 * 1024;
+const MAX_FIELDS: usize = 64;
+const MAX_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 /// Lo más largo que se enseña en un permiso. Uno mayor se contesta en su aplicación, que lo tiene entero.
 pub const MAX_ASK: usize = 400_000;
 /// Lo que se contesta si el programa de un plugin no lo recoge
@@ -50,8 +57,17 @@ struct Session {
     wake: Arc<Notify>,
     images: Vec<String>,
     online: bool,
+    /// Está abierta en una terminal, pero el plugin no la cuenta: no hay a quién mandarle nada
+    listed: bool,
+    /// La cuenta el plugin de Claude: es la única clase de sesión que se le deja tocar
+    plugged: bool,
     line: Line,
 }
+
+/// Lo que se contesta al escribir a una sesión sin plugin
+const UNLINKED: &str = "Esa sesión ya estaba abierta al conectar Claude. Escribe /reload-plugins en su terminal y prueba otra vez";
+/// Y si su plugin llega a través de otro programa
+const BLOCKED: &str = "Lo de esa sesión llega a través de otro programa, y Steerbar no lo acepta. Si usas un proxy, pon NO_PROXY=127.0.0.1 y vuelve a abrirla con claude --continue";
 
 impl Session {
     fn transcript(&self) -> Option<&str> {
@@ -228,6 +244,9 @@ impl Hub {
         let mut state = self.lock();
         let state = &mut *state;
         let target = state.sessions.get_mut(session).filter(|s| s.online).ok_or("Esa conversación está cerrada")?;
+        if target.listed {
+            return Err(if target.data.contains_key("blocked") { BLOCKED } else { UNLINKED });
+        }
         if let Some((owner, own)) = owner_of(session) {
             let news = json!({ "type": "message", "session": own, "id": id, "text": text });
             return state.doors.get(owner).is_some_and(|door| door(news)).then_some(()).ok_or(AWAY);
@@ -235,6 +254,96 @@ impl Hub {
         target.inbox.push(json!({ "id": id, "kind": "send", "text": text }));
         target.wake.notify_one();
         Ok(())
+    }
+
+    /* ---------- Terminales ---------- */
+
+    /// Si nadie más cuenta esa sesión. Lo que haya dicho el plugin vale más, aunque ahora esté callado.
+    pub fn can_list(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_none_or(|session| session.listed)
+    }
+
+    /// Una sesión abierta en una terminal que el plugin no cuenta
+    pub fn list(&self, id: &str, set: Map<String, Value>) {
+        let mut state = self.lock();
+        if state.sessions.get(id).is_none_or(|session| session.listed) {
+            self.apply(&mut state, id, set, None);
+            state.sessions.get_mut(id).expect("la acaba de poner").listed = true;
+        }
+    }
+
+    /// Su terminal se ha cerrado
+    pub fn unlist(&self, id: &str) {
+        if self.lock().sessions.get(id).is_some_and(|session| session.listed) {
+            self.bye(id);
+            self.forget(id);
+        }
+    }
+
+    /// Algo de esa sesión que el plugin no sabe: `auto`, la ha lanzado un programa y no es una ventana tuya;
+    /// `terminal`, está abierta en una
+    pub fn mark(&self, id: &str, what: &str) {
+        let mut state = self.lock();
+        if state.sessions.get(id).is_some_and(|s| s.online && !s.listed && !s.data.contains_key(what)) {
+            self.apply(&mut state, id, Map::from_iter([(what.to_owned(), true.into())]), None);
+        }
+    }
+
+    /// Alguien que no es su proceso ha querido contarla. Si no la cuenta nadie más, puede que sea su plugin a
+    /// través de un proxy: se dice, porque cerrarla y abrirla no lo arregla. Las de la app de escritorio solo se
+    /// ven en su ventana, y ahí no se sabe cuál es: se dice en todas las que no están conectadas.
+    pub fn block(&self, id: &str) {
+        let mut state = self.lock();
+        let is_window = |id: &str, s: &Session| s.online && id.starts_with("ventana-") && s.data.get("app").is_some_and(|app| app == "claude") && s.data.get("local").is_some_and(|local| local == true);
+        let whose: Vec<String> = match state.sessions.get(id) {
+            Some(session) => session.listed.then(|| id.to_owned()).into_iter().collect(),
+            None => state.sessions.iter().filter(|(id, s)| is_window(id, s)).map(|(id, _)| id.clone()).collect(),
+        };
+        for id in whose {
+            let listed = state.sessions[&id].listed;
+            if !state.sessions[&id].data.contains_key("blocked") {
+                self.apply(&mut state, &id, Map::from_iter(["local", "blocked"].map(|what| (what.to_owned(), true.into()))), None);
+                state.sessions.get_mut(&id).expect("la acaba de poner").listed = listed;
+            }
+        }
+    }
+
+    /// Lo que cuenta el plugin de Claude de una sesión suya. Nada, si es de otro o si ya no cabe.
+    pub fn plug(&self, id: &str, set: Map<String, Value>, text: Option<TextPart>) -> Option<bool> {
+        let mut state = self.lock();
+        let known = state.sessions.get(id);
+        let fits = match known {
+            Some(session) => session.plugged || session.listed,
+            None => state.sessions.values().filter(|s| s.online && s.plugged).count() < MAX_SESSIONS,
+        };
+        let fields = known.map_or(0, |s| s.data.len()) + set.keys().filter(|key| known.is_none_or(|s| !s.data.contains_key(*key))).count();
+        if !fits || fields > MAX_FIELDS {
+            return None;
+        }
+        let long = known.map_or(0, |s| s.text.len());
+        let text = text.filter(|part| part.add.len() + if part.at == 0 { 0 } else { long } <= MAX_TEXT);
+        let whole = self.apply(&mut state, id, set, text);
+        if let Some(session) = state.sessions.get_mut(id) {
+            session.plugged = true;
+        }
+        Some(whole)
+    }
+
+    pub fn is_plugged(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|session| session.plugged)
+    }
+
+    /// De qué sesión es un permiso o una pregunta que espera
+    pub fn session_of(&self, request: &str) -> Option<String> {
+        self.lock().requests.get(request).map(|r| r.session.clone())
+    }
+
+    /// Lo que pide esa sesión se contesta en su aplicación
+    pub fn give_back(&self, session: &str) {
+        let asked: Vec<String> = self.lock().requests.iter().filter(|(_, r)| r.session == session && r.answered.is_none()).map(|(id, _)| id.clone()).collect();
+        for id in asked {
+            self.close(&id, "app");
+        }
     }
 
     pub fn is_online(&self, session: &str) -> bool {
@@ -281,10 +390,25 @@ impl Hub {
         self.lock().looking_at == title
     }
 
-    /// Si esa aplicación ya tiene otra sesión con ese título
+    /// Si esa aplicación ya tiene otra sesión con ese título. Las que aún no tienen no son la misma.
     pub fn has_another(&self, app: &str, title: &str, is_mine: impl Fn(&str) -> bool) -> bool {
+        if title.is_empty() {
+            return false;
+        }
         let named = |s: &Session| ["name", "title"].iter().any(|key| s.data.get(*key).is_some_and(|t| t == title));
         self.lock().sessions.iter().any(|(id, s)| s.online && s.data.get("app").map_or(app == "claude", |known| known == app) && named(s) && !is_mine(id))
+    }
+
+    /// Si esa aplicación ya tiene otra sesión, aún sin nombre, que empezó con ese mensaje: hasta que se lo
+    /// ponen, su título es ese mensaje, que puede estar recortado.
+    pub fn has_begun(&self, app: &str, first: &str, is_mine: impl Fn(&str) -> bool) -> bool {
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let first = words(first);
+        let same = |s: &Session| !s.data.contains_key("name") && s.data.get("title").and_then(Value::as_str).is_some_and(|title| match title.strip_suffix('…') {
+            Some(start) => first.starts_with(&words(start)),
+            None => !title.is_empty() && first == words(title),
+        });
+        self.lock().sessions.iter().any(|(id, s)| s.online && s.data.get("app").is_some_and(|known| known == app) && same(s) && !is_mine(id))
     }
 
     /// El archivo donde se escribe la conversación
@@ -320,13 +444,20 @@ impl Hub {
     /* ---------- Plugin ---------- */
 
     /// Aplica los cambios de una sesión. Devuelve `true` si hace falta que la cuente entera.
-    pub fn update(&self, id: &str, mut set: Map<String, Value>, text: Option<TextPart>) -> bool {
-        let mut state = self.lock();
+    pub fn update(&self, id: &str, set: Map<String, Value>, text: Option<TextPart>) -> bool {
+        self.apply(&mut self.lock(), id, set, text)
+    }
+
+    fn apply(&self, state: &mut State, id: &str, mut set: Map<String, Value>, text: Option<TextPart>) -> bool {
         if !state.sessions.contains_key(id) && !set.contains_key("app") {
             return true;
         }
         let session = state.sessions.entry(id.to_owned()).or_default();
         session.line.seen = Instant::now();
+        // Hasta ahora solo se sabía que estaba abierta. Ya la cuenta el plugin.
+        if std::mem::take(&mut session.listed) {
+            set.entry("local").or_insert(false.into());
+        }
         // Quien publica puede repetir lo que ya había. A la tarjeta solo le va lo que ha cambiado.
         set.retain(|key, value| session.data.get(key) != Some(value));
         let back = !std::mem::replace(&mut session.online, true);
@@ -364,7 +495,7 @@ impl Hub {
 
     /// Lo último que ha contado la sesión, para el plugin cuando Claude Code lo recarga
     pub fn known(&self, id: &str) -> Value {
-        self.lock().sessions.get(id).map_or_else(|| json!({}), |s| json!({ "set": s.data, "text": s.spoken() }))
+        self.lock().sessions.get(id).filter(|s| !s.listed).map_or_else(|| json!({}), |s| json!({ "set": s.data, "text": s.spoken() }))
     }
 
     /// Espera mensajes para la sesión
@@ -437,7 +568,11 @@ impl Hub {
         let wake = {
             let mut state = self.lock();
             if let Some(mut data) = data.filter(Value::is_object) {
-                if data["input"].to_string().len() > MAX_ASK || !state.asked.insert(id.to_owned()) {
+                let input = &data["input"];
+                // La tarjeta no sabría qué enseñar, y no se aprueba nada sin verlo
+                let asks = |q: &Value| q["question"].is_string() && (q["options"].is_null() || q["options"].is_array());
+                let strange = !input.is_object() || (data["kind"] == "question" && input["questions"].as_array().is_none_or(|all| all.is_empty() || !all.iter().all(asks)));
+                if strange || state.requests.len() >= MAX_REQUESTS || input.to_string().len() > MAX_ASK || !state.asked.insert(id.to_owned()) {
                     return json!({ "closed": true });
                 }
                 data["id"] = id.into();
@@ -476,8 +611,16 @@ impl Hub {
 
     pub fn add_image(&self, session: &str, id: &str, mime: &str, bytes: Bytes) -> bool {
         let mut state = self.lock();
+        let kept: usize = state.images.values().map(|image| image.bytes.len()).sum();
+        let taken = state.images.contains_key(id);
         let Some(owner) = state.sessions.get_mut(session) else { return false };
-        owner.images.push(id.to_owned());
+        let own = owner.images.iter().any(|known| known == id);
+        if (taken && !own) || kept + bytes.len() > MAX_IMAGE_BYTES {
+            return false;
+        }
+        if !own {
+            owner.images.push(id.to_owned());
+        }
         let old = (owner.images.len() > MAX_IMAGES).then(|| owner.images.remove(0));
         if let Some(old) = old {
             state.images.remove(&old);
@@ -589,8 +732,11 @@ impl Hub {
                 self.tell(json!({ "type": "closed", "request": id, "session": r.session, "by": by }));
             }
         }
-        let old: Vec<String> = state.sessions.iter().filter(|(_, s)| !s.online && s.line.silent_for(KEEP_CLOSED)).map(|(k, _)| k.clone()).collect();
-        for id in old {
+        let mut closed: Vec<(Instant, String)> = state.sessions.iter().filter(|(_, s)| !s.online).map(|(k, s)| (s.line.seen, k.clone())).collect();
+        closed.sort_unstable();
+        let spare = closed.len().saturating_sub(MAX_SESSIONS);
+        let old = closed.into_iter().enumerate().filter(|(n, (seen, _))| *n < spare || seen.elapsed() > KEEP_CLOSED);
+        for (_, (_, id)) in old {
             state.remove_session(&id);
             self.tell(json!({ "type": "gone", "session": id }));
         }
@@ -649,6 +795,19 @@ mod tests {
     }
 
     #[test]
+    fn una_sin_nombre_se_conoce_por_como_empezo() {
+        let hub = hub();
+        let begun = |first: &str| hub.has_begun("chatgpt", first, |_| false);
+        hub.update("s", set(json!({ "app": "chatgpt", "title": "hola, mira el…" })), None);
+        assert!(begun("hola,  mira el juego\ny dime"));
+        assert!(!begun("hola") && !hub.has_begun("claude", "hola, mira el juego", |_| false) && !hub.has_begun("chatgpt", "hola, mira el juego", |id| id == "s"));
+        hub.update("s", set(json!({ "title": "hola" })), None);
+        assert!(begun("hola") && !begun("hola, mira el juego"), "un saludo no la hace la misma");
+        hub.rename("s", "Saludo", true);
+        assert!(!begun("hola"), "con nombre, se compara por él");
+    }
+
+    #[test]
     fn de_una_sesion_desconocida_se_pide_todo() {
         assert!(Hub::default().update(S, set(json!({ "status": "busy" })), None));
     }
@@ -658,10 +817,86 @@ mod tests {
     async fn esperar_en_vano_termina_y_deja_el_nucleo_libre() {
         let hub = hub();
         assert!(hub.inbox(S).await.is_empty());
-        let ask = json!({ "id": "p1", "kind": "permission" });
+        let ask = json!({ "id": "p1", "kind": "permission", "input": {} });
         assert_eq!(hub.request(S, "p1", Some(ask)).await, json!({ "wait": true }));
         assert_eq!(hub.request(S, "p1", None).await, json!({ "wait": true }));
         assert_eq!(requests(&hub), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lo_que_no_se_puede_ensenar_no_se_pregunta() {
+        let hub = hub();
+        for (n, strange) in [json!({}), json!({ "input": "texto" }), json!({ "kind": "question", "input": {} }), json!({ "kind": "question", "input": { "questions": [] } }), json!({ "kind": "question", "input": { "questions": [{ "question": "¿?", "options": "Sí" }] } })].into_iter().enumerate() {
+            assert_eq!(hub.request(S, &format!("p{n}"), Some(strange)).await, json!({ "closed": true }));
+        }
+        assert_eq!(requests(&hub), 0);
+    }
+
+    #[test]
+    fn si_llega_por_un_proxy_se_dice() {
+        let hub = hub();
+        let listed = || set(json!({ "app": "claude", "local": true, "status": "idle" }));
+        hub.block("s0");
+        hub.block(S);
+        assert!(hub.send(S, "m0", "hola").is_ok(), "a la que ya se cuenta bien no le pasa nada");
+        hub.list("s0", listed());
+        assert_eq!(hub.send("s0", "m1", "hola"), Err(UNLINKED));
+        hub.block("s0");
+        hub.list("s0", listed());
+        assert_eq!(hub.send("s0", "m2", "hola"), Err(BLOCKED));
+        assert_eq!(hub.plug("s0", set(json!({ "app": "claude" })), None), Some(false));
+        assert!(hub.send("s0", "m3", "hola").is_ok(), "ya llega bien");
+        assert_eq!(hub.lock().sessions["s0"].data["local"], false);
+
+        // De la app de escritorio solo se ve su ventana
+        for (id, app, local) in [("ventana-1", "claude", true), ("ventana-2", "claude", false), ("ventana-3", "chatgpt", true)] {
+            hub.update(id, set(json!({ "app": app, "local": local, "name": "" })), None);
+        }
+        hub.block("s9");
+        let blocked = |id: &str| hub.lock().sessions[id].data.contains_key("blocked");
+        assert_eq!([S, "ventana-1", "ventana-2", "ventana-3"].map(blocked), [false, true, false, false]);
+        assert!(!hub.lock().sessions.contains_key("s9"));
+        assert!(!hub.has_another("claude", "", |_| false), "dos sin título no son la misma");
+    }
+
+    /// La ruta del plugin no puede tocar lo de ChatGPT, lo de una ventana ni lo de otro plugin
+    #[test]
+    fn el_plugin_solo_cuenta_lo_suyo_y_lo_que_cabe() {
+        let hub = hub();
+        let own = || set(json!({ "app": "claude" }));
+        assert_eq!((hub.plug(S, own(), None), hub.is_plugged(S)), (None, false), "esa la cuenta otro");
+        assert_eq!((hub.plug("s0", own(), None), hub.is_plugged("s0")), (Some(false), true));
+        assert_eq!(hub.plug("s0", set(json!({ "status": "busy" })), None), Some(false));
+        let many = |from: usize| (from..from + 50).map(|n| (format!("campo{n}"), json!(n))).collect::<Map<_, _>>();
+        assert_eq!((hub.plug("s0", many(0), None), hub.plug("s0", many(50), None)), (Some(false), None), "ni infinitas cosas de una");
+        let long = "x".repeat(MAX_TEXT);
+        assert_eq!(hub.plug("s0", Map::new(), part("t1", 0, &long)), Some(false));
+        hub.plug("s0", Map::new(), part("t1", MAX_TEXT, "más"));
+        assert_eq!(hub.lock().sessions["s0"].text.len(), MAX_TEXT);
+        assert!((1..MAX_SESSIONS).all(|n| hub.plug(&format!("s{n}"), own(), None).is_some()));
+        assert_eq!(hub.plug("una-mas", own(), None), None);
+        hub.bye("s1");
+        assert_eq!(hub.plug("una-mas", own(), None), Some(false), "se ha cerrado otra");
+    }
+
+    #[test]
+    fn nadie_cambia_la_imagen_de_otro() {
+        let hub = hub();
+        hub.update("otra", set(json!({ "app": "claude" })), None);
+        let add = |session: &str, id: &str, what: &'static str| hub.add_image(session, id, "image/png", Bytes::from_static(what.as_bytes()));
+        assert!(add(S, "i1", "suya") && !add("otra", "i1", "cambiada"));
+        assert_eq!(&*hub.image("i1").unwrap().bytes, b"suya");
+        // Repetida no ocupa dos sitios: al llegar las demás no se pierde antes de tiempo
+        assert!(add(S, "i1", "suya, mejor") && (2..=MAX_IMAGES).all(|n| add(S, &format!("i{n}"), "x")));
+        assert!(hub.image("i1").is_some() && add(S, "la última", "x") && hub.image("i1").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lo_que_pide_puede_devolverse_a_su_aplicacion() {
+        let hub = hub();
+        let ask = json!({ "id": "p1", "kind": "permission", "input": {} });
+        let (got, ()) = tokio::join!(hub.request(S, "p1", Some(ask)), async { hub.give_back(S) });
+        assert_eq!((got, requests(&hub)), (json!({ "closed": true }), 0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -677,7 +912,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn un_permiso_se_responde_una_sola_vez() {
         let hub = hub();
-        let ask = json!({ "id": "p1", "kind": "permission" });
+        let ask = json!({ "id": "p1", "kind": "permission", "input": {} });
         let (got, ()) = tokio::join!(hub.request(S, "p1", Some(ask)), async {
             assert!(hub.answer("p1", json!({ "action": "once" })).is_ok());
             assert!(hub.answer("p1", json!({ "action": "deny" })).is_err());
@@ -729,7 +964,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn al_cerrarse_la_sesion_se_retiran_sus_permisos() {
         let hub = hub();
-        let ask = json!({ "id": "p1", "kind": "permission" });
+        let ask = json!({ "id": "p1", "kind": "permission", "input": {} });
         let (got, ()) = tokio::join!(hub.request(S, "p1", Some(ask)), async { hub.bye(S) });
         assert_eq!(got, json!({ "closed": true }));
         assert_eq!(requests(&hub), 0);

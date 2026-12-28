@@ -8,6 +8,7 @@
 // - Si Steerbar no está abierto no hace nada; mira cada dos segundos si ha llegado.
 // - Las ventanas de permiso de Claude salen como siempre: gana quien conteste antes.
 import { basename, configDir, shortInput, clip, sameInput, PLAN, planAfter } from './util.js'
+import { newNonce, proof } from './prueba.js'
 import { newPace, enter, newPen, doing, turnPen, stepDone } from './pace.js'
 
 const FLUSH_MS = 60          // junta los cambios antes de enviarlos
@@ -16,7 +17,7 @@ const MAX_TOOLS = 40
 const MAX_TEXT = 200000
 const MAX_ASK = 400000       // lo más largo que se enseña en un permiso; uno mayor se contesta en Claude
 // Las herramientas que trabajan en la pantalla entera; las `app_…` van directas a su ventana
-const SCREEN = /^mcp__computer-use__(screenshot|zoom|scroll|mouse_move|(computer_)?batch|left_mouse_(down|up)|(left|right|middle|double|triple)_click(_drag)?)$/
+const SCREEN = /^mcp__computer-use__(screenshot|zoom|scroll|mouse_move|(computer_)?batch|left_mouse_(down|up)|(left|right|middle|double|triple)_click(_drag)?|key|hold_key|type)$/
 
 /* ---------- Estado de esta sesión ---------- */
 
@@ -31,7 +32,7 @@ let link = null              // { base, token } mientras Steerbar responde
 let connecting = false
 let sid = ''
 let tasksDir = ''
-let visible = false          // una sesión sin ningún turno no se enseña
+let visible = false          // en la app, una sesión sin ningún turno no se enseña
 let state = fresh()
 let dirty = new Set()        // campos de `state` que Steerbar aún no tiene
 let live = { turn: '', text: '', from: 0, sent: 0 }   // from: dónde empieza lo último que escribe
@@ -55,7 +56,9 @@ async function connect($) {
     const dir = (await $.env.get('STEERBAR_DIR')) ??
       `${(await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))}/.steerbar`
     const { port, token } = JSON.parse(await $.fs.read(`${dir}/conexion.json`))
-    link = { base: `http://127.0.0.1:${Number(port)}`, token: String(token) }
+    const base = `http://127.0.0.1:${Number(port)}`
+    if (!(await isSteerbar($, base, Number(port), String(token)))) return
+    link = { base, token: String(token) }
     if (!state.turn) await resume($)
     dirty = new Set(Object.keys(state))
     live.sent = 0
@@ -66,6 +69,14 @@ async function connect($) {
   } finally {
     connecting = false
   }
+}
+
+// Si Steerbar se ha cerrado de golpe, su puerto lo puede tener ahora otro programa. Antes de darle la clave y
+// lo que pasa aquí, tiene que demostrar que ya la sabe.
+async function isSteerbar($, base, port, token) {
+  const nonce = newNonce()
+  const r = await $.http.fetch(`${base}/hola`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nonce }) })
+  return r.ok && JSON.parse(r.text).proof === proof(token, port, nonce)
 }
 
 // Al cambiar Steerbar de versión cambia este plugin, y Claude Code lo recarga cuando la sesión
@@ -183,7 +194,8 @@ async function begin($) {
   const [cwd, root, model, info, turns] = [await $.session.cwd(), await $.session.root(), await $.session.model(), await $.session.info(), await $.session.turns()]
   const config = configDir(info.transcriptPath)
   tasksDir = config && `${config}/tasks/${sid}`
-  visible = turns > 0
+  // En una terminal, una sesión recién abierta ya está a la vista, y se le puede escribir desde aquí
+  visible = turns > 0 || (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'cli'
   Object.assign(state, { cwd, project: basename(root || cwd), model, transcript: info.transcriptPath ?? '' })
   if (info.state) Object.assign(state, { status: info.state.status, waitingFor: info.state.waitingFor ?? '' })
   await readTasks($)

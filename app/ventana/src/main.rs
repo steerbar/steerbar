@@ -47,7 +47,12 @@ fn main() {
     let app = tauri::Builder::default()
         // Abrirlo dos veces enseña el que ya estaba; si es otro programa, le deja el sitio
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if update::give_way(&args) { app.exit(0) } else { desktop(app, Desktop::show) }
+            desktop(app, Desktop::show);
+            if let Some(other) = update::another(&args) {
+                let app = app.clone();
+                // Quien lo ha abierto espera a que esto acabe, y puede que haya que preguntar
+                thread::spawn(move || if update::give_way(&other) { app.exit(0) });
+            }
         }))
         .setup(|app| start(app).map_err(|e| fail(&*e)))
         // Alt+F4 mientras escribes la esconde; para salir está el icono de la barra de tareas
@@ -163,12 +168,14 @@ fn orders(app: AppHandle) -> Shell {
                 let page = app.get_webview_window("hud").ok_or("La ventana aún no está")?;
                 snip::start(place.inner().clone(), move |detail| tell(&page, "cropped", &detail))?;
             }
-            "agent" => return providers::open(&place.desktop, order["provider"].as_str().unwrap_or_default()).map(|_| json!({})),
+            "agent" => return providers::open(&place.desktop, order["provider"].as_str().unwrap_or_default(), order["window"].as_i64().map(|window| window as isize)).map(|_| json!({})),
             "providers" => return Ok(providers::available(&place.desktop)),
             "preferences" => {
                 let mut reply = place.preferences(order.get("value"))?;
                 let system = language::system();
                 reply["systemLanguage"] = system.into();
+                // Para el núcleo, que se lo dice a los plugins
+                reply["language"] = language::chosen(&reply["value"], system).into();
                 if order.get("value").is_some() {
                     let labels = language::labels(&reply["value"], system);
                     if let Some(items) = app.try_state::<Choices>() {
@@ -197,9 +204,9 @@ fn orders(app: AppHandle) -> Shell {
                 if let Some(width) = order["width"].as_u64() { place.resize(width); }
                 return Ok(place.whereabouts());
             }
-            "focus" => place.desktop.focus(),
+            "focus" => place.focus(),
             "blur" => place.desktop.unfocus(),
-            "dictate" => place.desktop.dictate(),
+            "dictate" => place.dictate(),
             "key" => return talk_key(&app, order["on"] == true).map(|name| json!({ "key": name })),
             "aside" => place.set_aside(order["on"] == true),
             "hide" => place.desktop.hide(),

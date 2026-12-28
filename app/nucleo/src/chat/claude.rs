@@ -118,6 +118,8 @@ fn read(web: &Node, pane: &Node, title: &str, project: &str) -> Page {
             STOP.iter().any(|stop| name == *stop || (web.value.contains("claude.ai/chat/") && name.starts_with(&format!("{stop} "))))
         }),
         local: buttons.iter().any(|b| b.name.to_lowercase().split_once(": ").is_some_and(|(what, place)| PLACE.contains(&what) && place.starts_with("local"))),
+        codex: false,
+        folded: false,
         buttons,
         mine,
         // Cada mensaje va por su cuenta: solo interesa el último

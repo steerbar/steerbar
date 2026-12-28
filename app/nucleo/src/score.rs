@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,9 @@ struct Team {
     actions: u32,
     tokens: u64,
 }
+
+/// Las más largas llevan capturas dentro
+const MAX_LINE: u64 = if cfg!(test) { 16 * 1024 } else { 64 * 1024 * 1024 };
 
 /// Una transcripción puede ocupar cientos de megas: cada vez se lee solo lo que se ha añadido
 #[derive(Default)]
@@ -114,15 +117,19 @@ impl Tally {
         }
         file.seek(SeekFrom::Start(self.read))?;
         let (mut file, mut line) = (BufReader::new(file), Vec::new());
-        // La última línea puede estar a medio escribir
-        while file.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
-            self.read += line.len() as u64;
-            if let Ok(row) = serde_json::from_slice::<Row>(&line) {
+        loop {
+            let got = Read::take(&mut file, MAX_LINE).read_until(b'\n', &mut line)? as u64;
+            let whole = line.ends_with(b"\n");
+            // La última puede estar a medio escribir. De una que no cabe no se entiende ningún trozo.
+            if got == 0 || !whole && got < MAX_LINE {
+                return Ok(());
+            }
+            self.read += got;
+            if whole && let Ok(row) = serde_json::from_slice::<Row>(&line) {
                 self.count(row);
             }
             line.clear();
         }
-        Ok(())
     }
 
     fn count(&mut self, row: Row) {
@@ -415,6 +422,23 @@ mod tests {
         assert_eq!((score.tools["Read"], score.tokens, score.longest), (1, 700, 50 * second));
         assert_eq!(scores.of(&base.join("no-existe.jsonl")), Score::default());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn una_linea_que_no_cabe_se_salta_sin_perder_las_demas() {
+        let path = std::env::temp_dir().join(format!("steerbar-larga-{}.jsonl", std::process::id()));
+        let say = |second| row("user", second, json!({ "content": "Hola" }), json!({}));
+        let long = row("user", 1, json!({ "content": "x".repeat(MAX_LINE as usize * 3) }), json!({}));
+        fs::write(&path, [say(0), long, say(2)].concat()).unwrap();
+        let mut scores = Scores::default();
+        assert_eq!(scores.of(&path).turns, 2);
+        // La última, a medio escribir, se cuenta cuando esté entera
+        let (last, mut file) = (say(3), fs::File::options().append(true).open(&path).unwrap());
+        file.write_all(&last.as_bytes()[..20]).unwrap();
+        assert_eq!(scores.of(&path).turns, 2);
+        file.write_all(&last.as_bytes()[20..]).unwrap();
+        assert_eq!(scores.of(&path).turns, 3);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

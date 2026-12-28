@@ -95,7 +95,7 @@ const offers = []
 function newEntry(a) {
   const { id, name } = APPS[a]
   const [title, note] = {
-    claude: [tr('new.claude'), tr('new.background')],
+    claude: [tr('new.claude'), tr(onlyTerminal() ? 'new.terminal' : 'new.background')],
     chatgpt: [tr('new.chat'), tr('new.instant')],
   }[id] ?? [tr('new.other', { name }), tr('new.first')]
   return entry(id === 'chatgpt' ? icon('bolt') : iconOf(a), title, null, note, () => fresh(a))
@@ -118,13 +118,13 @@ const panels = {
   filters: { title: () => tr('tabs.provider', { app: APPS[app].name }), data: () => [viewOf(app), ofApp(app).map(s => s.project)], draw: filtersPanel },
   sessions: {
     title: () => tr('session.list'),
-    data: () => [here(), state[app].pinned, ofApp(app).map(s => [s.id, called(s), s.project, markOf(s), statusOf(s)])],
+    data: () => [here(), state[app].pinned, ofApp(app).map(s => [s.id, called(s), s.project, s.auto, markOf(s), statusOf(s)])],
     draw() {
       const now = state[app].pinned && here(), list = ofApp(app).sort((x, y) => y.online - x.online || (y.turn?.at ?? 0) - (x.turn?.at ?? 0))
       return [
         ...viewTools(),
         entry(null, tr('session.auto'), !now && icon('check'), tr('session.autoHint'), () => go(app, '')),
-        ...list.map(s => entry(mark(markOf(s)), called(s), now === keyOf(s) && icon('check'), [statusOf(s)[0], !scratch(s) && called(s) !== s.project && s.project].filter(Boolean).join(' · '), () => go(app, keyOf(s)))),
+        ...list.map(s => entry(mark(markOf(s)), called(s), now === keyOf(s) && icon('check'), [statusOf(s)[0], s.auto && tr('session.automatic'), !scratch(s) && called(s) !== s.project && s.project].filter(Boolean).join(' · '), () => go(app, keyOf(s)))),
         el('div', 'muted', tr('session.rightClick')),
       ]
     },
@@ -152,14 +152,14 @@ const panels = {
   },
   usage: {
     title: () => tr('meter.title'),
-    data: () => { const s = shown(app); return [s?.id, !s?.pace, isUnlinked(s)] },
+    data: () => { const s = shown(app); return [s?.id, !s?.pace, isApart(s) && whyUnlinked(s)] },
     draw() {
       const s = shown(app)
       board = s?.pace ? paceBoard() : null
-      const now = board?.box ?? el('div', 'muted', s ? tr('meter.old') : tr('meter.empty'))
-      const why = isUnlinked(s) ? [el('div', 'muted', tr('notice.unlinked'))] : []
+      const why = isApart(s) ? [el('div', 'muted', whyUnlinked(s))] : []
+      const now = board ? [board.box, ...why] : why.length ? why : [el('div', 'muted', s ? tr('meter.old') : tr('meter.empty'))]
       // El marcador se cuenta desde la transcripción, que solo se conoce la de los de casa
-      return s && APPS[appOf(s)].own ? [now, ...why, scoreEntry()] : [now]
+      return s && APPS[appOf(s)].own ? [...now, scoreEntry()] : now
     },
   },
   shots: {
@@ -213,7 +213,7 @@ const panels = {
         }
       })
       if (text) actions.append(copyText)
-      if (shell && APPS[appOf(s)].own) actions.append(button(tr('answer.open'), 'link', () => showAgent(appOf(s))))
+      if (shell && APPS[appOf(s)].own) actions.append(button(tr(s.terminal ? 'answer.terminal' : 'answer.open'), 'link', () => showAgent(appOf(s), s)))
       if (s.online && may(appOf(s), 'write')) actions.append(button(tr('answer.reply'), 'link', () => {
         if (result?.session !== s.id || s.turn?.id !== result.turn || state.some(st => st.notices.some(needsReply))) return
         // Al contestar, la siguiente respuesta espera a que acabes de escribir.
@@ -245,7 +245,7 @@ const panels = {
         ...offers.flatMap(offer => offer.draw()),
         item(tr('options.title'), tr('options.hint'), false, () => openPanel('options')),
         el('h3', '', tr('connection.title')),
-        entry(mark(ok && claude ? 'done' : ''), 'Claude', null, !ok ? (plugin === 'old' ? tr('empty.update') : tr('setup.off')) : claude ? tr('connection.claude') : tr('connection.code')),
+        entry(mark(ok && claude ? 'done' : ''), 'Claude', null, !ok ? (plugin === 'old' ? tr('empty.update') : tr('setup.off')) : claude ? tr('connection.claude') : tr(onlyTerminal() ? 'connection.terminal' : 'connection.code')),
         button(ok ? tr('connection.disconnect') : plugin === 'old' ? tr('setup.update') : tr('setup.connect'), ok ? 'wide quiet' : 'wide', () => connect(!ok)),
         entry(mark(chat ? 'done' : ''), 'ChatGPT', null, chat ? tr('connection.chat') : gpt.hooks === 'none' ? tr('setup.notFound') : tr('connection.start')),
         ...(gpt.hooks === 'none' ? [] : chatgptChoices()),

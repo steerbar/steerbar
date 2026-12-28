@@ -115,10 +115,15 @@ impl Chats {
         let mut busy = false;
         for id in &main {
             busy |= self.show(hub, id);
-            // Si te está pidiendo algo, primero tienes que poder contestar
-            let family = self.family(id);
-            let driving = !family.iter().chain([id]).any(|id| hub.is_asking(id))
-                && family.iter().chain([id]).any(|id| self.open[id].story.is_driving(now()));
+            let mut family = self.family(id);
+            family.push(id.clone());
+            // Con la mano en el ratón podría pulsar él mismo tu respuesta: mientras tanto, contesta en ChatGPT
+            let clicking = family.iter().any(|id| self.open[id].story.is_clicking());
+            if clicking {
+                family.iter().for_each(|id| hub.give_back(id));
+            }
+            // Entre un clic y otro, si te está pidiendo algo, primero tienes que poder contestar
+            let driving = clicking || !family.iter().any(|id| hub.is_asking(id)) && family.iter().any(|id| self.open[id].story.is_driving(now()));
             let chat = self.open.get_mut(id).expect("está en la lista");
             if chat.driving != driving {
                 chat.driving = driving;

@@ -43,11 +43,15 @@ struct Found {
     manifest: Result<Manifest, String>,
 }
 
+/// Las huellas de cada carpeta la última vez que se leyó entera: la rápida y la de verdad
+type Prints = HashMap<PathBuf, (String, String)>;
+
 #[derive(Default)]
 struct Shelf {
     /// Por su `id` o, si no se entiende, por el nombre de su carpeta
     found: BTreeMap<String, Found>,
     runs: HashMap<String, (String, Run)>,
+    prints: Prints,
     saved: Saved,
 }
 
@@ -58,6 +62,8 @@ pub struct Addons {
     shelf: Mutex<Shelf>,
     /// Para que dos cambios seguidos no le lleguen a la tarjeta del revés
     telling: Mutex<()>,
+    /// En qué idioma está la tarjeta. Lo que cuentan los plugins se lee en ella.
+    language: Arc<Mutex<String>>,
     me: Weak<Addons>,
 }
 
@@ -66,11 +72,24 @@ pub struct Wish {
     action: String,
     #[serde(default)]
     id: String,
+    /// La huella que tenía al enseñarlo: se enciende lo que la persona ha visto, y no lo que haya ahora
+    print: Option<String>,
 }
 
 impl Addons {
     pub fn new(hub: Arc<Hub>, home: PathBuf) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { hub, home, shelf: Mutex::default(), telling: Mutex::default(), me: me.clone() })
+        // Sin ventana que diga otra cosa, la tarjeta sale en español
+        let language = Arc::new(Mutex::new("es".to_owned()));
+        Arc::new_cyclic(|me| Self { hub, home, shelf: Mutex::default(), telling: Mutex::default(), language, me: me.clone() })
+    }
+
+    /// Se lo dice a los que ya están abiertos. Los demás lo sabrán al abrirse.
+    pub fn set_language(&self, language: &str) {
+        let shelf = self.lock();
+        let before = std::mem::replace(&mut *self.language.lock().unwrap_or_else(|e| e.into_inner()), language.to_owned());
+        if before != language {
+            shelf.runs.values().for_each(|(_, run)| run.set_language(language));
+        }
     }
 
     /// Dónde se ponen los plugins
@@ -78,8 +97,12 @@ impl Addons {
         self.home.join("plugins")
     }
 
-    fn scan(&self, shelf: &mut Shelf) {
-        shelf.found = found_in(&self.folder());
+    /// Con `sure` se lee todo. Sin él, lo que parece igual que la última vez se da por igual.
+    fn scan(&self, shelf: &mut Shelf, sure: bool) {
+        if sure {
+            shelf.prints.clear();
+        }
+        shelf.found = found_in(&self.folder(), &mut shelf.prints);
     }
 
     fn keep(&self, shelf: &Shelf) {
@@ -99,7 +122,14 @@ impl Addons {
         let _ = fs::create_dir_all(self.folder());
         let mut shelf = self.lock();
         shelf.saved = fs::read(self.home.join(FILE)).ok().and_then(|file| serde_json::from_slice(&file).ok()).unwrap_or_default();
-        self.scan(&mut shelf);
+        self.scan(&mut shelf, true);
+        // Los que se encendieron con la huella de antes y siguen igual no tienen que darse por buenos otra vez
+        let same = |id: &str, print: &str| shelf.found.get(id).filter(|found| manifest::quick_print_of(&found.folder).is_ok_and(|quick| quick == print)).map(|found| found.print.clone());
+        let renewed: Vec<(String, String)> = shelf.saved.on.iter().filter_map(|(id, print)| Some((id.clone(), same(id, print)?))).collect();
+        if !renewed.is_empty() {
+            shelf.saved.on.extend(renewed);
+            self.keep(&shelf);
+        }
         let fresh: Vec<(String, String)> = shelf.saved.on.iter().filter(|(_, print)| print.is_empty()).filter_map(|(id, _)| Some((id.clone(), shelf.found.get(id)?.print.clone()))).collect();
         if !fresh.is_empty() {
             shelf.saved.on.extend(fresh);
@@ -118,9 +148,9 @@ impl Addons {
     pub fn wish(&self, wish: &Wish) -> Result<Value, String> {
         let id = &*wish.id;
         match &*wish.action {
-            "list" => self.scan(&mut self.lock()),
+            "list" => self.scan(&mut self.lock(), false),
             "folder" => show(&self.folder()),
-            "on" => self.turn_on(id)?,
+            "on" => self.turn_on(id, wish.print.as_deref())?,
             "off" => {
                 let run = {
                     let mut shelf = self.lock();
@@ -135,7 +165,7 @@ impl Addons {
             }
             "skin" => {
                 let mut shelf = self.lock();
-                self.scan(&mut shelf);
+                self.scan(&mut shelf, false);
                 if !id.is_empty() && shelf.skin(id).is_none() {
                     return Err("Esa apariencia ya no está".into());
                 }
@@ -149,15 +179,20 @@ impl Addons {
     }
 
     /// Lo enciende tal como está ahora mismo. Si ya estaba, lo cierra antes y vuelve a empezar.
-    fn turn_on(&self, id: &str) -> Result<(), String> {
+    fn turn_on(&self, id: &str, seen: Option<&str>) -> Result<(), String> {
         let before = {
             let mut shelf = self.lock();
-            self.scan(&mut shelf);
+            self.scan(&mut shelf, true);
             let found = shelf.found.get(id).ok_or("Ese plugin ya no está en su carpeta")?;
             if let Err(why) = &found.manifest {
                 return Err(why.clone());
             }
             let print = found.print.clone();
+            if seen.is_some_and(|seen| seen != print) {
+                drop(shelf);
+                self.tell();
+                return Err("Su carpeta ha cambiado mientras lo mirabas. Repásalo y vuelve a pulsar".into());
+            }
             shelf.saved.on.insert(id.to_owned(), print);
             self.keep(&shelf);
             shelf.runs.remove(id)
@@ -179,11 +214,13 @@ impl Addons {
         let spec = Spec {
             id: id.to_owned(),
             folder: folder.clone(),
+            print: print.clone(),
             data: self.home.join("plugins-datos").join(id),
             run: m.run.clone(),
             agent: m.agent.is_some(),
             can: m.agent.as_ref().map(|a| a.can.clone()).unwrap_or_default(),
             listens: m.listens,
+            language: self.language.clone(),
         };
         let me = self.me.clone();
         let run = Run::start(spec, self.hub.clone(), move || if let Some(me) = me.upgrade() { me.tell() });
@@ -224,17 +261,27 @@ impl Addons {
 const FILE: &str = "plugins.json";
 
 /// Los plugins de una carpeta. Lo que está en marcha sigue igual hasta que la persona lo recargue.
-fn found_in(plugins: &Path) -> BTreeMap<String, Found> {
+fn found_in(plugins: &Path, prints: &mut Prints) -> BTreeMap<String, Found> {
     let mut all = BTreeMap::new();
     let mut folders: Vec<PathBuf> = fs::read_dir(plugins).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     folders.sort();
+    prints.retain(|folder, _| folders.contains(folder));
+    let mut print_of = |folder: &Path| {
+        let quick = manifest::quick_print_of(folder)?;
+        if let Some((_, print)) = prints.get(folder).filter(|(before, _)| *before == quick) {
+            return Ok(print.clone());
+        }
+        let print = manifest::print_of(folder)?;
+        prints.insert(folder.to_owned(), (quick, print.clone()));
+        Ok::<_, String>(print)
+    };
     for folder in folders {
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // Una carpeta que empieza por un punto está a medio copiar
         if name.starts_with('.') {
             continue;
         }
-        let read = Manifest::read(&folder).and_then(|m| Ok((m, manifest::print_of(&folder)?)));
+        let read = Manifest::read(&folder).and_then(|m| Ok((m, print_of(&folder)?)));
         let (id, print, manifest) = match read {
             // Con un punto delante no choca con el «id» de otro
             Ok((m, _)) if all.contains_key(&m.id) => (format!(".{name}"), String::new(), Err(format!("Ya hay otro plugin que se llama «{}»", m.id))),

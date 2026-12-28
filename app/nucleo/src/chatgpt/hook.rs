@@ -15,13 +15,16 @@ use std::env;
 use serde_json::{Value, json};
 
 use super::{LONG, home};
-use crate::{link, token};
+use crate::link::{self, Link};
+use crate::token;
 
 /// Con esto, el programa sabe que lo ha llamado ChatGPT para pedir un permiso
 const ROLE: &str = "--permiso";
 const EVENT: &str = "PermissionRequest";
 /// Lo que espera ChatGPT, en segundos. Un poco antes se deja de esperar, y entonces lo pide él.
 const PATIENCE: u64 = 3600;
+/// Una respuesta tuya cabe de sobra
+const MAX_REPLY: u64 = 1024 * 1024;
 
 /* ---------- Cuando lo llama ChatGPT ---------- */
 
@@ -29,11 +32,27 @@ const PATIENCE: u64 = 3600;
 pub fn permission() -> bool {
     let asked = env::args_os().nth(1).is_some_and(|a| a == ROLE);
     if asked && let Some((decision, close)) = decide() {
-        println!("{decision}");
+        println!("{}", plain(&decision));
         let _ = io::stdout().flush();
         close();
     }
     asked
+}
+
+/// Solo con letras que sobreviven a cualquier consola: PowerShell 5.1 lee lo que sale con su propio alfabeto
+fn plain(answer: &Value) -> String {
+    let mut units = [0; 2];
+    answer.to_string().chars().map(|c| if c.is_ascii() { c.to_string() } else { c.encode_utf16(&mut units).iter().map(|unit| format!("\\u{unit:04x}")).collect() }).collect()
+}
+
+/// Lo que se va a aprobar, entero. Que pide salir de su recinto se dice como lo dice Claude, y así la tarjeta lo avisa.
+fn shown(input: &Value) -> Value {
+    let Some(mut all) = input.as_object().cloned() else { return json!({ "input": input }) };
+    if all.get("sandbox_permissions").is_some_and(|wanted| wanted == "require_escalated") {
+        all.shift_remove("sandbox_permissions");
+        all.insert("dangerouslyDisableSandbox".into(), true.into());
+    }
+    all.into()
 }
 
 fn decide() -> Option<(Value, impl FnOnce())> {
@@ -42,10 +61,10 @@ fn decide() -> Option<(Value, impl FnOnce())> {
         return None;
     }
     let (link, id, started) = (link::read()?, token().ok()?, Instant::now());
-    let mut input = ask["tool_input"].clone();
-    if input["sandbox_permissions"] == "require_escalated" {
-        input = json!({ "command": input["command"], "description": input["description"], "dangerouslyDisableSandbox": true });
+    if !is_steerbar(&link) {
+        return None;
     }
+    let input = shown(&ask["tool_input"]);
     let request = json!({ "id": id, "app": "chatgpt", "kind": "permission", "tool": ask["tool_name"], "input": input, "agent": ask["agent_id"] });
     let mut body = json!({ "session": ask["session_id"], "id": id, "request": request });
     let answer = loop {
@@ -85,16 +104,28 @@ fn asks_you(transcript: &Path) -> bool {
     turn["payload"]["approvals_reviewer"].as_str().is_none_or(|who| who == "user")
 }
 
+/// El puerto lo puede tener ahora otro programa. Antes de darle la clave y lo que quieres hacer, tiene que
+/// demostrar que ya la sabe.
+fn is_steerbar(link: &Link) -> bool {
+    let Ok(nonce) = token() else { return false };
+    let reply = send(link.port, "", "/hola", &json!({ "nonce": nonce }));
+    reply.is_some_and(|reply| reply["proof"] == *link::proof(&link.token, link.port, &nonce))
+}
+
+fn post(link: &Link, path: &str, body: &Value) -> Option<Value> {
+    send(link.port, &format!("Authorization: Bearer {}\r\n", link.token), path, body)
+}
+
 /// Para hablar con uno mismo no hace falta más
-fn post(link: &link::Link, path: &str, body: &Value) -> Option<Value> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, link.port));
+fn send(port: u16, key: &str, path: &str, body: &Value) -> Option<Value> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(40))).ok()?;
     let body = body.to_string();
-    let head = format!("POST {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", link.token, body.len());
+    let head = format!("POST {path} HTTP/1.1\r\nHost: {address}\r\n{key}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     stream.write_all((head + &body).as_bytes()).ok()?;
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).ok()?;
+    stream.take(MAX_REPLY).read_to_string(&mut reply).ok()?;
     serde_json::from_str(reply.split_once("\r\n\r\n")?.1).ok()
 }
 
@@ -273,6 +304,49 @@ mod tests {
         change(&hooks, Some(json!({ "command": "\"C:\\Steerbar\\Steerbar.exe\" --permiso" }))).unwrap();
         assert_eq!(state_in(&home), "old", "o de nombre");
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn de_lo_que_hay_que_aprobar_no_se_calla_nada() {
+        let asked = json!({ "command": "git push", "sandbox_permissions": "require_escalated", "workdir": "C:\\otra", "prefix_rule": ["git"] });
+        assert_eq!(shown(&asked), json!({ "command": "git push", "workdir": "C:\\otra", "prefix_rule": ["git"], "dangerouslyDisableSandbox": true }));
+        let other = json!({ "command": "ls", "sandbox_permissions": "use_default" });
+        assert_eq!(shown(&other), other);
+        assert_eq!(shown(&json!("*** Begin Patch")), json!({ "input": "*** Begin Patch" }));
+    }
+
+    #[test]
+    fn la_respuesta_llega_igual_por_cualquier_consola() {
+        let answer = json!({ "message": "No, así no 👋\n\"ya\"" });
+        let sent = plain(&answer);
+        assert!(sent.is_ascii());
+        assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), answer);
+    }
+
+    #[test]
+    fn solo_le_cuenta_el_permiso_a_quien_sabe_la_clave() {
+        use std::io::{BufRead, BufReader};
+        for real in [true, false] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let link = Link { port: listener.local_addr().unwrap().port(), token: "clave".into() };
+            let port = link.port;
+            let server = std::thread::spawn(move || {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let (mut head, mut line) = (String::new(), String::new());
+                while stream.read_line(&mut line).unwrap() > 2 {
+                    head += &std::mem::take(&mut line);
+                }
+                let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).unwrap();
+                let asked: Value = serde_json::from_slice(&body).unwrap();
+                let proof = link::proof(if real { "clave" } else { "otra" }, port, asked["nonce"].as_str().unwrap());
+                stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\n\r\n{}", json!({ "proof": proof })).as_bytes()).unwrap();
+                head + &asked.to_string()
+            });
+            assert_eq!(is_steerbar(&link), real);
+            assert!(!server.join().unwrap().contains("clave"), "la clave no viaja hasta saber quién hay");
+        }
     }
 
     #[test]

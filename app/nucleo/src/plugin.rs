@@ -13,14 +13,18 @@ macro_rules! files {
     ($($name:literal),*) => { &[$(($name, include_str!(concat!("../../../plugin/", $name)))),*] };
 }
 
-const FILES: &[(&str, &str)] = files![".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/pace.js", "hooks/register.js", "hooks/util.js"];
+const FILES: &[(&str, &str)] = files![".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/pace.js", "hooks/prueba.js", "hooks/register.js", "hooks/util.js"];
 
 /// Se está poniendo al día él solo: no hay nada que pedirle a nadie
 static RENEWING: AtomicBool = AtomicBool::new(false);
 
+/// Donde Claude Code guarda lo suyo
+pub fn claude_dir() -> PathBuf {
+    env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home().join(".claude"), PathBuf::from)
+}
+
 fn dir() -> PathBuf {
-    let claude = env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home().join(".claude"), PathBuf::from);
-    claude.join("skills").join("steerbar")
+    claude_dir().join("skills").join("steerbar")
 }
 
 /// `missing`, `old` (de otra versión de Steerbar, o a medias) u `ok`

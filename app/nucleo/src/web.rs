@@ -8,11 +8,12 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fs;
-use std::path::Path as FilePath;
+use std::net::SocketAddr;
+use std::path::{Component, Path as FilePath, Prefix};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -26,10 +27,10 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::addons::{self, Addons};
 use crate::hub::{Hub, TextPart};
-use crate::link::dir;
+use crate::link::{self, dir};
 use crate::score::Scores;
 use crate::voice::{Voice, Wish};
-use crate::{Shell, chatgpt, note, plugin};
+use crate::{Shell, chatgpt, note, plugin, terminal};
 
 pub struct App {
     pub hub: Arc<Hub>,
@@ -42,6 +43,7 @@ pub struct App {
     /// Quién está usando la pantalla ahora mismo: sesión y llamada
     pub screen: Mutex<Users>,
     pub scores: Mutex<Scores>,
+    pub owners: Mutex<terminal::Owners>,
 }
 
 type Users = BTreeSet<(String, String)>;
@@ -63,6 +65,16 @@ impl App {
     pub fn aside(&self, session: &str, call: &str, on: bool) {
         let one = (session.to_owned(), call.to_owned());
         self.screen(|users| _ = if on { users.insert(one) } else { users.remove(&one) });
+    }
+
+    /// Le pide algo a la ventana, si la hay. Al contestar a `preferences` dice en qué idioma está la tarjeta,
+    /// y eso lo tienen que saber los plugins.
+    pub fn order(&self, order: Value) -> Option<Result<Value, String>> {
+        let done = self.shell.as_ref()?(order);
+        if let Some(language) = done.as_ref().ok().and_then(|reply| reply["language"].as_str()) {
+            self.addons.set_language(language);
+        }
+        Some(done)
     }
 }
 
@@ -101,6 +113,7 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .nest("/plugin", plugin)
         .nest("/ui", ui)
+        .route("/hola", post(hello).layer(DefaultBodyLimit::max(1024)))
         .route("/", get(home))
         .route("/{file}", get(|Path(file): Path<String>| async move { page(&file).await }))
         .layer(middleware::from_fn_with_state(app.clone(), only_local))
@@ -153,7 +166,52 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0
 }
 
+#[derive(Deserialize)]
+struct Greeting {
+    nonce: String,
+}
+
+/// Aún sin clave: quien llega comprueba con esto que habla con Steerbar, y entonces manda la suya
+async fn hello(State(app): Shared, Json(g): Json<Greeting>) -> Response {
+    if !(16..=128).contains(&g.nonce.len()) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    Json(json!({ "proof": link::proof(&app.plugin_token, app.port, &g.nonce) })).into_response()
+}
+
 /* ---------- Plugin ---------- */
+
+type Caller = ConnectInfo<SocketAddr>;
+
+impl App {
+    /// La clave del plugin la puede leer cualquier programa tuyo, también uno que abra el agente. Por eso cada
+    /// sesión solo la cuenta su propio proceso, que Claude Code deja apuntado.
+    fn is_theirs(&self, session: &str, from: SocketAddr) -> bool {
+        if reserved(session) {
+            return false;
+        }
+        let fits = self.owners.lock().unwrap_or_else(|e| e.into_inner()).allow(session, from.port(), self.port);
+        if !fits {
+            self.hub.block(session);
+        }
+        fits
+    }
+
+    /// Además, tiene que ser una de las que cuenta el plugin, y no una de ChatGPT o de una ventana
+    fn may_touch(&self, session: &str, from: SocketAddr) -> bool {
+        self.hub.is_plugged(session) && self.is_theirs(session, from)
+    }
+}
+
+/// Un archivo de este ordenador. Abrir uno de otro le daría a ese otro tu nombre y tu contraseña cifrada.
+fn is_transcript(path: &str) -> bool {
+    let path = FilePath::new(path);
+    let local = path.components().next().is_some_and(|first| match first {
+        Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::Disk(_)),
+        first => first == Component::RootDir,
+    });
+    local && path.is_absolute() && path.extension().is_some_and(|e| e == "jsonl") && !path.components().any(|part| part == Component::ParentDir)
+}
 
 #[derive(Deserialize)]
 struct Update {
@@ -168,11 +226,24 @@ fn reserved(id: &str) -> bool {
     id.contains(':')
 }
 
-async fn plugin_state(State(app): Shared, Json(u): Json<Update>) -> Response {
-    if reserved(&u.session) {
+async fn plugin_state(State(app): Shared, ConnectInfo(from): Caller, Json(mut u): Json<Update>) -> Response {
+    if reserved(&u.session) || u.set.get("app").is_some_and(|app| app != "claude") {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    Json(json!({ "full": app.hub.update(&u.session, u.set, u.text) })).into_response()
+    if !app.is_theirs(&u.session, from) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if u.set.get("transcript").is_some_and(|path| !path.as_str().is_some_and(is_transcript)) {
+        u.set.insert("transcript".into(), "".into());
+    }
+    // Desde el principio, para que su pestaña no salga y se quite
+    if !app.hub.is_online(&u.session) && terminal::is_automatic(&u.session) {
+        u.set.insert("auto".into(), true.into());
+    }
+    match app.hub.plug(&u.session, u.set, u.text) {
+        Some(full) => Json(json!({ "full": full })).into_response(),
+        None => StatusCode::FORBIDDEN.into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -180,12 +251,15 @@ struct Of {
     session: String,
 }
 
-async fn plugin_known(State(app): Shared, Json(of): Json<Of>) -> Json<Value> {
-    Json(app.hub.known(&of.session))
+async fn plugin_known(State(app): Shared, ConnectInfo(from): Caller, Json(of): Json<Of>) -> Json<Value> {
+    Json(if app.may_touch(&of.session, from) { app.hub.known(&of.session) } else { json!({}) })
 }
 
-async fn plugin_inbox(State(app): Shared, Json(of): Json<Of>) -> Json<Value> {
-    Json(json!({ "commands": app.hub.inbox(&of.session).await }))
+async fn plugin_inbox(State(app): Shared, ConnectInfo(from): Caller, Json(of): Json<Of>) -> Response {
+    if !app.is_theirs(&of.session, from) || (app.hub.is_online(&of.session) && !app.hub.is_plugged(&of.session)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(json!({ "commands": app.hub.inbox(&of.session).await })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -197,8 +271,10 @@ struct CommandResult {
     reason: String,
 }
 
-async fn plugin_result(State(app): Shared, Json(r): Json<CommandResult>) -> Json<Value> {
-    app.hub.result(&r.session, &r.command, &r.status, &r.reason);
+async fn plugin_result(State(app): Shared, ConnectInfo(from): Caller, Json(r): Json<CommandResult>) -> Json<Value> {
+    if app.may_touch(&r.session, from) {
+        app.hub.result(&r.session, &r.command, &r.status, &r.reason);
+    }
     Json(json!({}))
 }
 
@@ -209,7 +285,10 @@ struct Ask {
     request: Option<Value>,
 }
 
-async fn plugin_request(State(app): Shared, Json(ask): Json<Ask>) -> Response {
+async fn plugin_request(State(app): Shared, ConnectInfo(from): Caller, Json(ask): Json<Ask>) -> Response {
+    if !app.is_theirs(&ask.session, from) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let id = ask.id.or_else(|| ask.request.as_ref()?.get("id")?.as_str().map(str::to_owned));
     match id {
         Some(id) if !reserved(&id) && !reserved(&ask.session) => Json(app.hub.request(&ask.session, &id, ask.request).await).into_response(),
@@ -223,8 +302,8 @@ struct Close {
     by: String,
 }
 
-async fn plugin_close(State(app): Shared, Json(c): Json<Close>) -> Json<Value> {
-    if !reserved(&c.id) {
+async fn plugin_close(State(app): Shared, ConnectInfo(from): Caller, Json(c): Json<Close>) -> Json<Value> {
+    if !reserved(&c.id) && app.hub.session_of(&c.id).is_some_and(|session| app.is_theirs(&session, from)) {
         app.hub.close(&c.id, &c.by);
     }
     Json(json!({}))
@@ -236,7 +315,10 @@ struct ImageOf {
     id: String,
 }
 
-async fn plugin_image(State(app): Shared, Query(of): Query<ImageOf>, headers: HeaderMap, bytes: Bytes) -> Response {
+async fn plugin_image(State(app): Shared, ConnectInfo(from): Caller, Query(of): Query<ImageOf>, headers: HeaderMap, bytes: Bytes) -> Response {
+    if reserved(&of.id) || !app.may_touch(&of.session, from) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
     if !matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
@@ -253,13 +335,17 @@ struct Aside {
 
 /// Claude va a mirar la pantalla o a mover el ratón, o ya ha terminado. Al contestar, la ventana
 /// ya se ha apartado.
-async fn plugin_aside(State(app): Shared, Json(a): Json<Aside>) -> Json<Value> {
-    app.aside(&a.session, &a.id, a.on);
+async fn plugin_aside(State(app): Shared, ConnectInfo(from): Caller, Json(a): Json<Aside>) -> Json<Value> {
+    if app.may_touch(&a.session, from) {
+        app.aside(&a.session, &a.id, a.on);
+    }
     Json(json!({}))
 }
 
-async fn plugin_bye(State(app): Shared, Json(of): Json<Of>) -> Json<Value> {
-    app.hub.bye(&of.session);
+async fn plugin_bye(State(app): Shared, ConnectInfo(from): Caller, Json(of): Json<Of>) -> Json<Value> {
+    if app.may_touch(&of.session, from) {
+        app.hub.bye(&of.session);
+    }
     Json(json!({}))
 }
 
@@ -300,6 +386,7 @@ fn with_shell(app: &App, mut hello: Value) -> String {
     hello["addons"] = app.addons.state();
     hello["voice"] = app.voice.state();
     hello["tabs"] = tabs();
+    hello["terminal"] = terminal::is_installed().into();
     hello.to_string()
 }
 
@@ -358,11 +445,16 @@ async fn ui_forget(State(app): Shared, Json(of): Json<Of>) -> Json<Value> {
 }
 
 /// Lo que solo puede hacer la ventana: moverse, coger el foco, esconderse…
-async fn ui_shell(State(app): Shared, Json(order): Json<Value>) -> Response {
-    match &app.shell {
-        Some(shell) => outcome(shell(order)),
-        None => StatusCode::NOT_FOUND.into_response(),
+async fn ui_shell(State(app): Shared, Json(mut order): Json<Value>) -> Response {
+    // La interfaz dice qué sesión; en qué ventana está lo averigua el núcleo
+    if order["action"] == "agent" && order["provider"] == "claude" {
+        let session = order["session"].as_str().unwrap_or_default().to_owned();
+        match tokio::task::spawn_blocking(move || terminal::window_of(&session)).await {
+            Ok(Err(reason)) => return outcome(Err::<Value, _>(reason)),
+            found => order["window"] = found.ok().and_then(Result::ok).flatten().into(),
+        }
     }
+    app.order(order).map_or_else(|| StatusCode::NOT_FOUND.into_response(), outcome)
 }
 
 async fn ui_voice(State(app): Shared, Json(wish): Json<Wish>) -> Response {
@@ -529,6 +621,15 @@ mod tests {
     }
 
     #[test]
+    fn de_una_transcripcion_solo_vale_un_archivo_de_aqui() {
+        let good = if cfg!(windows) { r"C:\Users\yo\.claude\projects\a\1.jsonl" } else { "/home/yo/.claude/projects/a/1.jsonl" };
+        assert!(is_transcript(good));
+        for bad in ["", "1.jsonl", r"\\otro\c$\1.jsonl", "//otro/c$/1.jsonl", r"\\.\pipe\1.jsonl", r"\\?\UNC\otro\c\1.jsonl", r"C:\a\..\1.jsonl", "/a/../1.jsonl", r"C:\Users\yo\secretos.txt", "/etc/passwd"] {
+            assert!(!is_transcript(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn demo_se_quita_con_ambos_finales_de_linea() {
         for ending in ["\n", "\r\n"] {
             let html = format!("<main></main>{}{ending}{}{ending}</body>", DEMO[0], DEMO[1]);
@@ -546,7 +647,7 @@ mod tests {
         });
         let hub: Arc<Hub> = Arc::default();
         let addons = Addons::new(hub.clone(), "no-hay".into());
-        let app = App { hub, addons, voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default() };
+        let app = App { hub, addons, voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
         let user = |session: &str, id: &str| (session.to_owned(), id.to_owned());
         app.screen(|users| _ = users.insert(user("a", "1")));
         app.screen(|users| _ = users.insert(user("b", "1")));
