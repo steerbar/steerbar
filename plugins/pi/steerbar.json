@@ -5,6 +5,7 @@
   "version": "1.0.0",
   "author": "Steerbar",
   "description": "Enseña en directo lo que hace Pi en este ordenador. Solo lee sus conversaciones: no escribe en ellas.",
+  "translations": { "en": { "description": "Shows what Pi is doing on this computer in real time. It only reads its conversations: it doesn’t write in them." } },
   "homepage": "https://pi.dev",
   "run": ["pi"],
   "agent": { "icon": "icono.svg", "color": "#f1be58" }

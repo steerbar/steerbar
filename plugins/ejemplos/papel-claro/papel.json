@@ -2,6 +2,7 @@
   "id": "papel",
   "name": "Papel claro",
   "description": "Fondo crema, tinta oscura y barro en los detalles.",
+  "translations": { "en": { "name": "Light paper", "description": "Cream background, dark ink and clay for the details." } },
   "values": {
     "surface": "#fbf7ef",
     "raised": "#efe8da",

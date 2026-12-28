@@ -5,6 +5,7 @@
   "version": "1.0.0",
   "author": "Steerbar",
   "description": "Un agente de mentira que te devuelve lo que le escribes. Sirve de plantilla: copia su carpeta y cambia lo que hace.",
+  "translations": { "en": { "description": "A pretend agent that sends back what you write. Use it as a template: copy its folder and change what it does." } },
   "run": ["node", "eco.mjs"],
   "agent": { "color": "#7fe0c3", "icon": "icono.svg", "can": ["write", "new", "ask"] }
 }

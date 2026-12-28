@@ -5,6 +5,7 @@
   "version": "1.0.0",
   "author": "Steerbar",
   "description": "Apunta en un archivo por día lo que terminan tus agentes: a qué hora, cuánto han tardado y qué te han contestado.",
+  "translations": { "en": { "name": "Diary", "description": "Writes down what your agents finish, in one file per day: at what time, how long it took and what they answered." } },
   "run": ["py", "-3", "diario.py"],
   "listens": true
 }

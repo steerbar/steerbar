@@ -6,6 +6,9 @@
 const NOTHING = { agents: [], all: [], skin: null, chosen: '' }
 let addons = NOTHING, pluginShown = '', pluginBusy = '', addonError = ''
 const pluginOf = id => addons.all.find(x => x.id === id)
+/* El nombre o la descripción de un plugin o de una apariencia, en el idioma de la tarjeta si quien lo ha hecho los ha
+   traducido. En la barra, un agente se llama siempre igual. */
+const textOf = (x, what) => (x.translations?.[locale] ?? x.translations?.[locale.split('-')[0]])?.[what] || x[what]
 
 function setAddons(news) {
   addons = news ?? NOTHING
@@ -72,7 +75,7 @@ panels.plugins = {
   draw: () => [
     ...addons.all.map(x => {
       const [look, words] = healthOf(x)
-      return entry(pluginIcon(x), x.name, look && mark(look), words, () => showPlugin(x.id))
+      return entry(pluginIcon(x), textOf(x, 'name'), look && mark(look), words, () => showPlugin(x.id))
     }),
     el('p', 'hint', (addons.all.length ? '' : tr('plugins.none')) + tr('plugins.hint')),
     button(tr('plugins.folder'), 'wide quiet', () => askAddons('folder')),
@@ -84,15 +87,15 @@ panels.plugins = {
 
 /* Antes de encenderlo se ve qué abre y qué podrá hacer */
 panels.plugin = {
-  title: () => pluginOf(pluginShown)?.name ?? tr('plugins.title'),
+  title: () => { const x = pluginOf(pluginShown); return x ? textOf(x, 'name') : tr('plugins.title') },
   open: lookForPlugins,
   data: () => [pluginOf(pluginShown), pluginBusy, addonError],
   draw() {
     const x = pluginOf(pluginShown), back = button(tr('plugins.all'), 'link', () => openPanel('plugins'))
     if (!x) return [el('p', 'muted', tr('plugins.gone')), back]
-    const rows = [], busy = pluginBusy === x.id
+    const rows = [], busy = pluginBusy === x.id, tells = textOf(x, 'description')
     const act = (text, look, action) => { const b = button(busy ? tr('common.wait') : text, look, () => askAddons(action, x.id)); b.disabled = busy; return b }
-    if (x.description) rows.push(el('p', 'tells', x.description))
+    if (tells) rows.push(el('p', 'tells', tells))
     if (x.state === 'wrong') return [...rows, el('p', 'hint error', explain(x.problem)), el('p', 'hint', tr('plugins.fix')), back]
 
     const can = { write: tr('plugins.write'), new: tr('plugins.create'), ask: tr('plugins.approve') }, all = (x.can ?? []).map(what => can[what])
@@ -125,9 +128,14 @@ const houseSkins = () => [
   ['steerbar/clara', tr('theme.light'), tr('theme.lightHint'), ['#ffffff', '#e6e6ea', '#b4532a', '#1d1d21']],
 ]
 const skinNow = () => addons.skin ? addons.chosen : ''
-const skinName = () => houseSkins().find(([id]) => id === skinNow())?.[1] ?? pluginOf(addons.skin.plugin)?.skins.find(s => s.id === addons.skin.id)?.name ?? ''
+function skinName() {
+  const house = houseSkins().find(([id]) => id === skinNow())
+  if (house) return house[1]
+  const worn = pluginOf(addons.skin.plugin)?.skins.find(s => s.id === addons.skin.id)
+  return worn ? textOf(worn, 'name') : ''
+}
 /* Las de casa y, después, las de los plugins */
-const skinChoices = () => [...houseSkins(), ...addons.all.flatMap(x => x.skins.map(s => [x.id + '/' + s.id, s.name, s.description, s.sample]))]
+const skinChoices = () => [...houseSkins(), ...addons.all.flatMap(x => x.skins.map(s => [x.id + '/' + s.id, textOf(s, 'name'), textOf(s, 'description'), s.sample]))]
   .map(([id, name, note, sample]) => entry(swatch(sample), name, skinNow() === id && icon('check'), note, () => askAddons('skin', id), 'full'))
 
 panels.skins = {

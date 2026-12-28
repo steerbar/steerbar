@@ -1,43 +1,43 @@
 # Steerbar
 
-**Una barra flotante para Windows 11 que enseña en directo lo que hacen Claude y ChatGPT, y desde la que les contestas sin salir de lo que estés haciendo.**
+**English** · [Español](README.es.md)
 
-[**Descargar para Windows**](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-instalador.exe) · [steer.bar](https://steer.bar) · [Documentación](https://steer.bar/instalar.html) · [Invítame a un café](https://ko-fi.com/steerbar)
+**A floating bar for Windows 11 that shows what Claude and ChatGPT are doing in real time, and lets you reply without leaving what you’re doing.**
+
+[**Download for Windows**](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-instalador.exe) · [steer.bar](https://steer.bar/en/) · [Documentation](https://steer.bar/en/install.html) · [Buy me a coffee](https://ko-fi.com/steerbar)
 
 <p>
-  <img src="https://steer.bar/imagenes/trabaja.webp" width="32%" alt="La tarjeta mientras Claude trabaja, con su plan y lo que hace ahora">
-  <img src="https://steer.bar/imagenes/permiso.webp" width="32%" alt="Un permiso, con el comando entero y los botones para permitirlo o denegarlo">
-  <img src="https://steer.bar/imagenes/chatgpt.webp" width="32%" alt="La tarjeta con una conversación de ChatGPT">
+  <img src="https://steer.bar/en/imagenes/trabaja.webp" width="32%" alt="The card while Claude works, with its plan and what it’s doing now">
+  <img src="https://steer.bar/en/imagenes/permiso.webp" width="32%" alt="A permission request, with the whole command and the buttons to allow or deny it">
+  <img src="https://steer.bar/en/imagenes/chatgpt.webp" width="32%" alt="The card with a ChatGPT conversation">
 </p>
 
-- **Mira de reojo:** qué hace cada agente, cuánto lleva, qué le queda del plan y cuánto has gastado.
-- **Contesta desde ahí:** permisos con el comando entero delante, preguntas y mensajes. También con la voz, sin internet.
-- **No molesta:** no quita el foco a tu juego ni sale en tus capturas, y sigue funcionando con las ventanas tapadas.
-- **No gasta tokens** ni usa ninguna API de IA. Lo que ves se queda en tu ordenador.
-- **Se amplía con [plugins](plugins/LEEME.md):** otros agentes y [apariencias](plugins/APARIENCIAS.md). El primero, en dos minutos.
+- **See it at a glance:** what each agent is doing, how long it has taken, what’s left of its plan and how much you’ve used.
+- **Reply from there:** permission requests with the whole command in front of you, questions and messages. By voice too, without the internet.
+- **It stays out of your way:** it doesn’t take the focus from your game or appear in your screenshots, and it keeps working when the windows are covered.
+- **It doesn’t spend tokens** or use any AI API. What you see stays on your computer.
+- **It grows with [plugins](plugins/README.md):** other agents and [themes](plugins/THEMES.md). Your first one takes two minutes.
 
-## Instalarla
+## Install it
 
-Descarga el instalador y ábrelo. Windows avisará de que no reconoce el programa, porque su firma es de pago y todavía no la tiene: pulsa **Más información** y **Ejecutar de todas formas**.
+Download the installer and open it. Windows will warn you that it doesn’t recognize the app, because code signing costs money and Steerbar doesn’t have it yet: click **More info** and then **Run anyway**.
 
-Habla español e inglés, y sigue el idioma de Windows. Puedes elegir otro en **Primeros pasos** o con un clic derecho en la cara, en **Opciones → Idioma**.
+It speaks English and Spanish, and follows your Windows language. You can switch in **Getting started**, or by right-clicking the face and going to **Options → Language**. To add a language, follow the [translation guide](app/idiomas/README.md).
 
-**English** · Steerbar follows your Windows display language. To switch languages, right-click the face and choose **Options → Language**. [Translation guide](app/idiomas/README.md).
+The full guide, with the known limits and how to uninstall it, is in [GUIDE.md](GUIDE.md).
 
-La guía completa, con los límites conocidos y cómo se quita, está en [LEEME.md](LEEME.md).
+## Build it
 
-## Compilarla
-
-Hacen falta Rust y las herramientas de C++ de Microsoft. Dentro de `app`:
+You need Rust and Microsoft’s C++ tools. Inside `app`:
 
 ```
 cargo build --release --locked -p steerbar
 ```
 
-Cómo está repartido el código, en [LEEME.md](LEEME.md#para-quien-toque-el-código).
+How the code is laid out is in [GUIDE.md](GUIDE.md#for-anyone-working-on-the-code).
 
-## Licencia
+## License
 
-[GPL 3.0](LICENSE), y [MIT](plugins/LICENSE) para lo de `plugins/`. El nombre Steerbar, la cara y el logo no van en ninguna de las dos.
+[GPL 3.0](LICENSE), and [MIT](plugins/LICENSE) for what’s in `plugins/`. The Steerbar name, the face and the logo aren’t covered by either one.
 
-Steerbar no es de Anthropic ni de OpenAI, ni tiene relación con ellas.
+Steerbar isn’t made by Anthropic or OpenAI, and isn’t affiliated with them.

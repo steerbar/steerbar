@@ -1,5 +1,7 @@
 # Plugins de Steerbar
 
+[English](README.md) · **Español**
+
 Steerbar trae lo justo: Claude, ChatGPT y la tarjeta desde la que se les dirige. Todo lo demás llega con plugins, y puede hacerlos cualquiera.
 
 Un plugin es **una carpeta con un archivo `steerbar.json`**. Puede traer una de estas cosas, o varias:
@@ -17,7 +19,7 @@ El programa puede estar hecho en lo que quieras. Para JavaScript, Python y Rust 
 | Carpeta | Qué es |
 | --- | --- |
 | `hermes`, `pi` | Los agentes que antes iban dentro de la app. Son programas en Rust |
-| `apariencias` | Un estilo para cada agente. Viene con Steerbar |
+| `apariencias` | Un estilo para cada agente. Hecho por Steerbar |
 | `ejemplos/eco` | Un agente entero en 40 líneas de JavaScript. **Es la mejor plantilla para empezar** |
 | `ejemplos/diario` | Uno que escucha, en Python: apunta en un archivo por día lo que terminan tus agentes |
 | `ejemplos/papel-claro` | Una apariencia clara |
@@ -44,6 +46,7 @@ Ahora abre `eco.mjs` y cambia lo que hace. Cada vez que cambies algo, Steerbar t
   "version": "1.0.0",
   "author": "Tu nombre",
   "description": "Qué hace, en una o dos frases.",
+  "translations": { "en": { "description": "What it does, in one or two sentences." } },
   "homepage": "https://ejemplo.com",
   "run": ["node", "eco.mjs"],
   "agent": { "icon": "icono.svg", "color": "#7fe0c3", "can": ["write", "new", "ask"] },
@@ -55,9 +58,10 @@ Ahora abre `eco.mjs` y cambia lo que hace. Cada vez que cambies algo, Steerbar t
 | Campo | Qué es |
 | --- | --- |
 | `api` | Siempre `1`. Obligatorio |
-| `id` | Su nombre por dentro: de 2 a 32 letras minúsculas, números o guiones, y empieza por una letra. No valen `claude`, `chatgpt`, `codex`, `nueva`, `ventana`, `steerbar` ni `steerbar`. Obligatorio |
+| `id` | Su nombre por dentro: de 2 a 32 letras minúsculas, números o guiones, y empieza por una letra. No valen `claude`, `chatgpt`, `codex`, `nueva`, `ventana` ni `steerbar`. Obligatorio |
 | `name` | Cómo se llama. Obligatorio |
 | `version`, `author`, `description`, `homepage` | Lo que se enseña antes de encenderlo. La página tiene que empezar por `https://` |
+| `translations` | El `name` y la `description` en otros idiomas, por su código: `{ "en": { "name": "…", "description": "…" } }`. El panel de plugins usa los del idioma de Steerbar y, si falta alguno, los de arriba. En la barra, un agente se llama siempre como dice `name`. Hasta la 1.0.1, Steerbar usa siempre los de arriba |
 | `run` | El programa y lo que se le pasa. Se busca primero en la carpeta del plugin y luego en el ordenador: `["node", "eco.mjs"]`, `["py", "-3", "diario.py"]` o `["mi-programa"]` |
 | `agent.icon` | Una imagen svg, png, jpg o webp de hasta 128 KB. Un svg dibujado con `currentColor` sale del color del agente |
 | `agent.color` | El color del agente. Tiene que verse sobre una tarjeta oscura |

@@ -1,5 +1,7 @@
 # Steerbar
 
+[English](GUIDE.md) · **Español**
+
 Una ventana flotante para Windows 11 que enseña en directo lo que hacen Claude y ChatGPT, y desde la que les escribes, les das permisos y contestas a sus preguntas sin salir de lo que estés haciendo.
 
 Trae lo justo. Otros agentes, apariencias y más cosas se añaden con [plugins](plugins/LEEME.md), y puede hacerlos cualquiera.
@@ -106,7 +108,7 @@ Hay tres hechos por Steerbar. Van aparte, en [Steerbar-plugins.zip](https://gith
 
 ## Límites conocidos
 
-- La tarjeta y el menú junto al reloj están en español e inglés. Cambiar el idioma de Steerbar conserva los mensajes, las órdenes, los nombres y los textos de los plugins tal como llegan. Las ventanas de Claude y de ChatGPT se han probado en español y en inglés.
+- La tarjeta y el menú junto al reloj están en español e inglés. Cambiar el idioma de Steerbar conserva los mensajes, las órdenes y los nombres tal como llegan; la descripción de un plugin sale en tu idioma solo si quien lo hizo la ha traducido. Las ventanas de Claude y de ChatGPT se han probado en español y en inglés.
 - De Claude no ve Cowork. De los proyectos y la nube, solo lo que haya abierto en su ventana.
 - Del chat normal de ChatGPT no ve las imágenes, y sus tokens son una estimación.
 - A Hermes y a Pi todavía no se les escribe desde aquí.

@@ -5,5 +5,6 @@
   "version": "1.0.0",
   "author": "Mati",
   "description": "Las apariencias por aplicación que tenía Steerbar en la 0.9.18.",
+  "translations": { "en": { "name": "Mati’s themes", "description": "The per-app themes Steerbar had in version 0.9.18." } },
   "skins": ["proveedores.json"]
 }

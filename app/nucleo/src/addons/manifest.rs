@@ -1,11 +1,12 @@
 //! `steerbar.json`, lo que un plugin dice de sí mismo. Se comprueba entero antes de enseñarlo: lo
 //! ha escrito otra persona, y de aquí salen un programa que abrir y unos textos que leer.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,20 @@ pub const API: u32 = 1;
 const TAKEN: &[&str] = &["claude", "chatgpt", "codex", "nueva", "ventana", "steerbar"];
 const MAX_ICON: u64 = 128 * 1024;
 const MAX_FILES: usize = 4000;
+const MAX_NAME: usize = 40;
+const MAX_LANGUAGES: usize = 100;
+
+/// Lo que un plugin o una apariencia dice de sí en otro idioma. La tarjeta pone lo del suyo y, si
+/// falta, lo de siempre.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Said {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+/// Por su código: `en`, `pt-BR`
+pub type Translations = BTreeMap<String, Said>;
 
 #[derive(Clone, Debug, Deserialize)]
 struct Raw {
@@ -30,6 +45,8 @@ struct Raw {
     author: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    translations: Translations,
     #[serde(default)]
     homepage: String,
     #[serde(default)]
@@ -58,6 +75,7 @@ pub struct Manifest {
     pub version: String,
     pub author: String,
     pub description: String,
+    pub translations: Translations,
     pub homepage: String,
     /// El programa y lo que se le pasa. Vacío si el plugin solo trae apariencias.
     pub run: Vec<String>,
@@ -106,13 +124,13 @@ impl Manifest {
         let runs = raw.agent.is_some() || raw.listens;
         let agent = raw.agent.map(|a| Agent::check(a, folder)).transpose()?;
         let skins = raw.skins.iter().map(|file| skin::read(folder, file)).collect::<Result<Vec<_>, _>>()?;
-        let line = |text: &str, max: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect::<String>();
         Ok(Self {
             id: raw.id,
-            name: line(&raw.name, 40),
+            name: line(&raw.name, MAX_NAME),
             version: line(&raw.version, 20),
             author: line(&raw.author, 60),
             description: line(&raw.description, 300),
+            translations: lines(raw.translations, 300),
             homepage: if raw.homepage.starts_with("https://") { line(&raw.homepage, 200) } else { String::new() },
             run: if runs { raw.run } else { Vec::new() },
             agent,
@@ -129,7 +147,7 @@ impl Manifest {
     /// Lo que se enseña en el panel de plugins
     pub fn view(&self) -> Value {
         json!({
-            "id": self.id, "name": self.name, "version": self.version, "author": self.author, "description": self.description, "homepage": self.homepage,
+            "id": self.id, "name": self.name, "version": self.version, "author": self.author, "description": self.description, "translations": self.translations, "homepage": self.homepage,
             "run": self.run.join(" "), "agent": self.agent.as_ref().map(|a| json!({ "icon": a.icon, "color": a.color })), "listens": self.listens,
             "can": self.agent.as_ref().map(|a| &a.can), "skins": self.skins.iter().map(Skin::view).collect::<Vec<_>>(),
         })
@@ -156,6 +174,17 @@ impl Agent {
 
 fn is_id(id: &str) -> bool {
     (2..=32).contains(&id.len()) && id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Lo ha escrito otra persona: en una línea, y con un tope
+fn line(text: &str, max: usize) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+/// Lo mismo, con el nombre y la descripción de cada idioma
+pub fn lines(all: Translations, max: usize) -> Translations {
+    let fits = |code: &str| (2..=16).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    all.into_iter().filter(|(code, _)| fits(code)).take(MAX_LANGUAGES).map(|(code, said)| (code, Said { name: line(&said.name, MAX_NAME), description: line(&said.description, max) })).collect()
 }
 
 /// Un archivo de dentro de su carpeta, dicho con su nombre. Nada de `..` ni rutas de otro sitio.
@@ -249,6 +278,19 @@ pub mod tests {
     }
 
     #[test]
+    fn puede_decir_lo_suyo_en_otros_idiomas() {
+        let dir = folder("idiomas", with("translations", json!({ "en": { "name": "Echo\n  ", "description": "x".repeat(900) }, "pt-BR": { "description": "Eco" }, "<b>": { "name": "no" } })));
+        let shown = Manifest::read(&dir).unwrap().view();
+        assert_eq!((&shown["name"], &shown["translations"]["en"]["name"]), (&json!("Eco"), &json!("Echo")));
+        assert_eq!(shown["translations"]["en"]["description"].as_str().unwrap().len(), 300, "se recorta como la de siempre");
+        assert_eq!(shown["translations"]["pt-BR"], json!({ "name": "", "description": "Eco" }), "se puede traducir solo una parte");
+        assert_eq!(shown["translations"].as_object().unwrap().len(), 2, "lo que no es un idioma no pasa");
+        fs::write(dir.join(FILE), basic().to_string()).unwrap();
+        assert_eq!(Manifest::read(&dir).unwrap().view()["translations"], json!({}), "ni hace falta ponerlo");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn lo_que_esta_mal_se_dice_sin_abrir_nada() {
         for (change, why) in [
             (with("api", json!(API + 1)), "más nueva"),
@@ -266,6 +308,7 @@ pub mod tests {
             (with("agent", json!({ "icon": "no-esta.svg" })), "No encuentro"),
             (with("agent", json!({ "can": ["mandar"] })), "mandar"),
             (with("name", json!(3)), "error en la línea"),
+            (with("translations", json!({ "en": "Echo" })), "error en la línea"),
         ] {
             let dir = folder("mal", change);
             let error = Manifest::read(&dir).unwrap_err();

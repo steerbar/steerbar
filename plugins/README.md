@@ -1,0 +1,264 @@
+# Steerbar plugins
+
+**English** · [Español](LEEME.md)
+
+Steerbar comes with just the essentials: Claude, ChatGPT and the card you direct them from. Everything else comes as a plugin, and anyone can make one.
+
+A plugin is **a folder with a `steerbar.json` file**. It can bring one of these things, or several:
+
+| It brings | What for | Does it run a program? |
+| --- | --- | --- |
+| **An agent** | Another icon on the bar, with its conversations, its plan, its permission requests and its messages | Yes |
+| **Something that listens** | Finding out what the other agents are doing: write it down, notify you somewhere else, turn on a light | Yes |
+| **Themes** | The card’s colors, fonts, sizes and backgrounds | No |
+
+The program can be written in anything you like. For JavaScript, Python and Rust there’s a kit file that takes care of talking to Steerbar.
+
+## What’s in this folder
+
+| Folder | What it is |
+| --- | --- |
+| `hermes`, `pi` | The agents that used to be built into the app. They’re programs in Rust |
+| `apariencias` | Mati’s themes: a style for each agent. Made by Steerbar |
+| `ejemplos/eco` | A complete agent in 40 lines of JavaScript. **It’s the best template to start from** |
+| `ejemplos/diario` | One that listens, in Python: it keeps one file per day with what your agents finish |
+| `ejemplos/papel-claro` | A light theme |
+| `kit` | The files for talking to Steerbar: `steerbar.mjs`, `steerbar.py` and `rust` |
+
+To make a theme, go straight to [THEMES.md](THEMES.md).
+
+## Your first one, in two minutes
+
+1. Copy `ejemplos/eco` wherever you like and put `kit/steerbar.mjs` inside. `node plugins/montar.mjs --ejemplos` does it for you too, and leaves the examples in `plugins/listos`.
+2. In Steerbar, go to **＋ › Plugins › Open plugins folder** and copy your `eco` folder there.
+3. Go back to **Plugins**, click **Eco** and then **Turn on**.
+4. Eco is on the bar now. Write something to it: it shows you a plan, asks for your permission and answers. It speaks Spanish, so that’s a good first thing to change.
+
+Now open `eco.mjs` and change what it does. Every time you change something, Steerbar will ask you to approve the change in **Plugins › Eco**: that way nobody can change one of your plugins without you finding out.
+
+## `steerbar.json`
+
+```json
+{
+  "api": 1,
+  "id": "eco",
+  "name": "Eco",
+  "version": "1.0.0",
+  "author": "Your name",
+  "description": "What it does, in one or two sentences.",
+  "translations": { "es": { "description": "Qué hace, en una o dos frases." } },
+  "homepage": "https://example.com",
+  "run": ["node", "eco.mjs"],
+  "agent": { "icon": "icono.svg", "color": "#7fe0c3", "can": ["write", "new", "ask"] },
+  "listens": false,
+  "skins": []
+}
+```
+
+| Field | What it is |
+| --- | --- |
+| `api` | Always `1`. Required |
+| `id` | Its internal name: 2 to 32 lowercase letters, digits or hyphens, starting with a letter. You can’t use `claude`, `chatgpt`, `codex`, `nueva`, `ventana` or `steerbar`. Required |
+| `name` | What it’s called. Required |
+| `version`, `author`, `description`, `homepage` | What people see before they turn it on. The page has to start with `https://` |
+| `translations` | The `name` and the `description` in other languages, by language code: `{ "es": { "name": "…", "description": "…" } }`. The plugins panel uses the ones for the language Steerbar is in and, if one is missing, the ones above. On the bar, an agent always goes by its `name`. Up to version 1.0.1, Steerbar always uses the ones above |
+| `run` | The program and its arguments. Steerbar looks for it in the plugin’s folder first, and then on the computer: `["node", "eco.mjs"]`, `["py", "-3", "diario.py"]` or `["my-program"]` |
+| `agent.icon` | An svg, png, jpg or webp image of up to 128 KB. An svg drawn with `currentColor` takes the agent’s color |
+| `agent.color` | The agent’s color. It has to be visible on a dark card |
+| `agent.can` | What you’ll be able to do with it from the card: `write`, send it messages; `new`, start conversations; `ask`, have it ask for permission and ask questions. With none of them, it’s view only |
+| `listens` | `true` if it wants to know what the other agents are doing |
+| `skins` | The files of its themes |
+
+If something is wrong, Steerbar doesn’t open the plugin and says what it is in the plugins panel.
+
+## An agent
+
+### Report a conversation
+
+Say how it’s going whenever it changes, or every so often. Repeating the same thing costs nothing: only what has changed gets sent.
+
+```js
+import { open } from './steerbar.mjs'
+
+const app = await open()
+app.session('1', { name: 'Fix the home page', project: 'my-game', status: 'busy' }, 'Let me take a look.')
+app.session('1', { status: 'idle' }, 'Done: a comma was missing.')
+app.bye('1')                 // it has closed
+```
+
+```python
+from steerbar import Steerbar
+
+app = Steerbar()
+app.session('1', {'name': 'Fix the home page', 'project': 'my-game', 'status': 'busy'}, 'Let me take a look.')
+app.session('1', {'status': 'idle'}, 'Done: a comma was missing.')
+app.run()                    # keeps listening
+```
+
+```rust
+use serde_json::json;
+use steerbar_kit::Steerbar;
+
+let (mut app, news) = Steerbar::open();
+app.session("1", json!({ "name": "Fix the home page", "status": "busy" }), "Let me take a look.");
+```
+
+The first argument is the ID you give the conversation. The last one is **everything your agent has written**: if it grows, it grows on the card; if it’s a different text, it’s added below. Markdown works.
+
+**Everything is optional, and what you don’t say is worked out.** Say that it’s working, what it writes and that it has finished, and the card already shows the time, the speed, the final reply and the notice that it’s done.
+
+| Field | What it is |
+| --- | --- |
+| `name` | The title |
+| `project`, `cwd` | What it’s working on, and in which folder |
+| `model` | The model |
+| `status` | `idle`, not doing anything; `busy`, working; `waiting`, waiting for you |
+| `tasks` | The plan: `[{ id, subject, active, status }]`. `status` is `pending`, `in_progress` or `completed`. `active` is how you say it while it’s happening (“Reading the map”) |
+| `tools` | What it’s doing: `[{ id, name, input, status }]`. `status` is `running`, `ok`, `error`, `denied` or `stopped`. The time is recorded for you |
+| `agents` | Its helpers: `[{ id, name, type, status }]`. `status` is `running`, `completed`, `failed` or `stopped` |
+| `context` | How full its memory is: `{ percent, tokens, window }` |
+| `pace` | The tokens it has written so far: `{ tokens }` |
+| `asking` | What it has asked in its own window, so it can be read here: `[{ question, options: [{ label }] }]` |
+| `turn` | Only if you know when the task started and ended: `{ id, at, end, reason }`, with the times in milliseconds. `reason` is `answer`, `aborted`, `error` or `refusal` |
+| `final` | Only if the final reply isn’t the last thing it wrote: `{ text, at }` |
+
+The card can describe these tools in a few words. The others appear under their own name.
+
+| Tool | `input` | It reads |
+| --- | --- | --- |
+| `Bash`, `PowerShell` | `command`, `description` | The description or, if there isn’t one, the command |
+| `Read`, `Write`, `Edit` | `file_path` | Read map.png |
+| `Grep`, `Glob` | `pattern` | Search for setIcon |
+| `WebSearch`, `WebFetch` | `query`, `url` | Search the web for … |
+| `Agent` | `description` | Subagent · … |
+| `Paso` | `description` | Whatever you say, word for word |
+
+### Receive messages
+
+With `"can": ["write"]` people can write to it, and with `"new"`, start conversations.
+
+```js
+app.on('message', async ({ session, text }) => {
+  app.session(session, { status: 'busy' })
+  const answer = await myAgent(text)
+  app.session(session, { status: 'idle' }, answer)
+})
+
+app.on('new', ({ text }) => {
+  const session = start(text)
+  return session             // so the card knows which one it is
+})
+```
+
+The message counts as delivered when your function finishes, or after a second and a half. If it fails before that, the card says it didn’t arrive and why: `throw new Error('No connection right now')`.
+
+### Ask for permission and ask questions
+
+With `"can": ["ask"]`. Your program waits for the person to answer.
+
+```js
+const answer = await app.ask('1', { tool: 'Bash', input: { command: 'npm test', description: 'Run the tests' } })
+if (['once', 'session', 'always'].includes(answer?.action)) await run('npm test')
+```
+
+The answer comes with an `action`: `once`, `session` or `always` if you’re allowed to; `deny` if you aren’t, sometimes with a `text`; and `app` if they want to answer in your agent instead. If you get `null`, it couldn’t be shown or was no longer needed: **don’t do it**.
+
+The command or the file is shown **in full**, because nobody should approve something without seeing it. To show a change, use `Edit` with `file_path`, `old_string` and `new_string`, or `Write` with `file_path` and `content`.
+
+You can also ask a question or propose a plan:
+
+```js
+await app.ask('1', { kind: 'question', input: { questions: [{ question: 'What do I do with the map?', options: [{ label: 'Redo it' }, { label: 'Leave it' }] }] } })
+// → { action: 'answer', answers: { 'What do I do with the map?': 'Redo it' } }
+
+await app.ask('1', { kind: 'plan', input: { plan: '## The plan\n1. Read the map\n2. Move the icon' } })
+```
+
+If it gets settled somewhere else, say so with `app.closed(id)`. The `id` is the third argument of `ask`.
+
+### Screenshots and account usage
+
+```js
+app.image('1', fs.readFileSync('screenshot.png'), { tool: 'Screenshot' })
+app.usage([{ kind: 'five_hour', percentUsed: 40, resetsAt: '2027-01-01T10:00:00Z' }])
+```
+
+Screenshots can be png, jpg, gif or webp. `kind` can be `five_hour` or `seven_day`.
+
+## Something that listens
+
+With `"listens": true`, your program is told what the other agents are doing.
+
+```js
+app.on('change', (session, changed) => {
+  if (changed.status === 'waiting') notify(session.name + ' is waiting for you')
+})
+app.on('request', request => console.log('Asking permission for', request.tool))
+```
+
+| Event | What you get |
+| --- | --- |
+| `change` | The whole conversation, and just what has changed |
+| `gone` | A conversation that’s no longer there |
+| `request` | A permission request or a question that’s waiting for an answer |
+| `closed` | The same one, already settled, and where: `steerbar` (on the card) or `app` |
+
+A conversation brings the same things an agent reports, plus `id`, `app` (whose it is), `online` and `text`. `app.sessions` and `app.requests` always hold the current state.
+
+**Listening isn’t giving orders:** from here you can’t answer a permission request or write to an agent that isn’t yours.
+
+## Good manners
+
+- **Keep your own things in `app.data`**, never in the plugin’s folder. If that folder changes, Steerbar asks the person to approve it again.
+- **Finish when the input closes.** The kit files already do. After three seconds, Steerbar closes your program.
+- **Don’t keep the computer busy when nothing is happening.** Look at the files that change, not at all of them every second.
+- **Don’t write to standard output**: that’s where you talk to each other. `console.log` and `print` already go to your log.
+- There are limits so that a plugin can’t ruin the card: 64 conversations, 120 lines per second and 8 MB per line.
+
+## When something doesn’t work
+
+- **The plugins panel** says what’s wrong: what fails in its `steerbar.json`, or the error it closed with.
+- **`~/.steerbar/plugins-datos/<id>/registro.txt`** keeps what your program prints and its errors.
+- If it closes on its own, Steerbar opens it again after 1, 5, 15 and 30 seconds. After that it stops trying, and it can be reopened by hand.
+
+## Security
+
+- A new plugin starts **off**. Before you turn it on, you see which program it runs and what it’ll be able to do.
+- A plugin’s program can do anything on the computer that the person who turns it on can do. **Steerbar doesn’t sandbox it**: that’s why you need to trust whoever made it.
+- What a plugin reports is checked, and never treated as code. It can’t pass itself off as another agent, approve permission requests or see the key they’re approved with.
+- A theme is only values: it doesn’t run anything, and it can’t cover a button or hide a command.
+
+## Without the kit: what they say to each other
+
+Steerbar opens the program in the plugin’s folder, with no window and with lower priority than whatever you have on screen. They talk through standard input and output, with **one line of JSON for each thing**. That way you can make a plugin in any language.
+
+What your program says:
+
+| Line | What it means |
+| --- | --- |
+| `{"type":"session","id":"1","set":{…},"said":"…"}` | How a conversation is going. In `set`, only what has changed |
+| `{"type":"bye","id":"1"}` | It has closed |
+| `{"type":"ask","session":"1","id":"p1","request":{…}}` | It asks for permission or asks a question |
+| `{"type":"closed","id":"p1","by":"app"}` | That’s already settled. `by` is `steerbar` if you’ve acted on the answer from the card |
+| `{"type":"result","session":"1","id":"m1","status":"delivered"}` | What happened to a message: `queued`, `delivered` or `refused`, with a `reason` |
+| `{"type":"image","session":"1","id":"i1","mime":"image/png","tool":"…","data":"…"}` | A screenshot, in base64 |
+| `{"type":"usage","limits":[…]}` | How much of the account has been used |
+
+What Steerbar says to it:
+
+| Line | What it means |
+| --- | --- |
+| `{"type":"hello","api":1,"version":"…","language":"es","data":"…"}` | The first line. `data` is the folder where it can keep its own things |
+| `{"type":"message","session":"1","id":"m1","text":"…"}` | Someone has written to it. It answers with `result` |
+| `{"type":"new","id":"m2","text":"…"}` | Someone wants to start a conversation. It answers with `result` and the `session` you’ve given it |
+| `{"type":"answer","session":"1","request":"p1","answer":{…}}` | The answer to what it asked for. It confirms with `closed` |
+| `now`, `session`, `text`, `gone`, `request`, `closed` | What the others are doing, if it listens. `now` brings the current state; the others, each change |
+
+## The ones that come with Steerbar
+
+```
+node plugins/montar.mjs              builds them and leaves them in plugins/listos
+node plugins/montar.mjs --instalar   and also puts them in the Steerbar on this computer
+```
+
+The tests: `cargo test` in this folder.

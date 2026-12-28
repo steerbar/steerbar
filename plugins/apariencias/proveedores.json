@@ -2,6 +2,7 @@
   "id": "proveedores",
   "name": "Cada uno con su estilo",
   "description": "Papel cálido para Claude, grafito para ChatGPT y negro con espectro para Hermes. Los demás, como siempre.",
+  "translations": { "en": { "name": "One style each", "description": "Warm paper for Claude, graphite for ChatGPT and black with a spectrum for Hermes. The rest, as usual." } },
   "apps": {
     "claude": {
       "surface": "#1c1b19",

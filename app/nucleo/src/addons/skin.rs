@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::manifest::{image, inside};
+use super::manifest::{Translations, image, inside, lines};
 
 const MAX_FILE: u64 = 128 * 1024;
 const MAX_IMAGE: u64 = 2 * 1024 * 1024;
@@ -150,6 +150,8 @@ struct Raw {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    translations: Translations,
+    #[serde(default)]
     values: Map<String, Value>,
     #[serde(default)]
     apps: BTreeMap<String, Map<String, Value>>,
@@ -160,6 +162,7 @@ pub struct Skin {
     pub id: String,
     name: String,
     description: String,
+    translations: Translations,
     /// Para todos los agentes, y lo que cambia en cada uno
     values: Map<String, Value>,
     apps: BTreeMap<String, Map<String, Value>>,
@@ -208,7 +211,7 @@ fn check(raw: Raw, folder: &Path) -> Result<Skin, String> {
         }
     }
     let short = |text: &str, max| text.trim().chars().take(max).collect::<String>();
-    Ok(Skin { id: raw.id, name: short(&raw.name, 40), description: short(&raw.description, 200), values, apps })
+    Ok(Skin { id: raw.id, name: short(&raw.name, 40), description: short(&raw.description, 200), translations: lines(raw.translations, 200), values, apps })
 }
 
 /// De lo que pone el archivo a lo que entiende la hoja de estilos
@@ -248,7 +251,7 @@ impl Skin {
     pub fn view(&self) -> Value {
         let own = self.apps.get("claude").unwrap_or(&self.values);
         let sample: Vec<String> = ["surface", "raised", "brand", "primary"].iter().map(|name| css(color_of(name, own, &self.values))).collect();
-        json!({ "id": self.id, "name": self.name, "description": self.description, "sample": sample })
+        json!({ "id": self.id, "name": self.name, "description": self.description, "translations": self.translations, "sample": sample })
     }
 
     /// Entera, para ponérsela
@@ -474,15 +477,16 @@ mod tests {
 
     #[test]
     fn la_guia_cuenta_todos_los_valores_como_son() {
-        let guide = include_str!("../../../../plugins/APARIENCIAS.md");
-        for (name, kind) in VALUES {
-            let row = guide.lines().find(|line| line.starts_with(&format!("| `{name}` |"))).unwrap_or_else(|| panic!("la guía no cuenta «{name}»"));
-            let said = match kind {
-                Color(_) if *name == "brand" => "| El de cada agente |".into(),
-                Color(usual) | Paint(usual) | Font(usual) => format!("| `{usual}` |"),
-                Pixels(usual, least, most) | Number(usual, least, most) => format!("| {usual} | {least} y {most} |"),
-            };
-            assert!(row.contains(&said), "de «{name}» tendría que decir {said}");
+        for (guide, own, and) in [(include_str!("../../../../plugins/APARIENCIAS.md"), "El de cada agente", "y"), (include_str!("../../../../plugins/THEMES.md"), "Each agent’s own", "and")] {
+            for (name, kind) in VALUES {
+                let row = guide.lines().find(|line| line.starts_with(&format!("| `{name}` |"))).unwrap_or_else(|| panic!("la guía no cuenta «{name}»"));
+                let said = match kind {
+                    Color(_) if *name == "brand" => format!("| {own} |"),
+                    Color(usual) | Paint(usual) | Font(usual) => format!("| `{usual}` |"),
+                    Pixels(usual, least, most) | Number(usual, least, most) => format!("| {usual} | {least} {and} {most} |"),
+                };
+                assert!(row.contains(&said), "de «{name}» tendría que decir {said}");
+            }
         }
     }
 
@@ -493,6 +497,7 @@ mod tests {
         assert!(!all.skins.is_empty());
         let full = all.skins[0].full();
         assert_eq!((&full["rest"], &full["apps"]["claude"]["corner"]), (&Value::Null, &json!("15px")));
+        assert_eq!(all.skins[0].view()["translations"]["en"]["name"], "One style each");
     }
 
     #[test]

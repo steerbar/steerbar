@@ -5,5 +5,6 @@
   "version": "1.0.0",
   "author": "Steerbar",
   "description": "Una tarjeta clara, de papel, para quien trabaja con la luz encendida.",
+  "translations": { "en": { "name": "Light paper", "description": "A light card, made of paper, for anyone who works with the lights on." } },
   "skins": ["papel.json"]
 }

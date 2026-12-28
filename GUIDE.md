@@ -1,0 +1,148 @@
+# Steerbar
+
+**English** · [Español](LEEME.md)
+
+A floating window for Windows 11 that shows what Claude and ChatGPT are doing in real time, and lets you message them, answer their permission requests and reply to their questions without leaving what you’re doing.
+
+It comes with just the essentials. Other agents, themes and more are added with [plugins](plugins/README.md), and anyone can make them.
+
+## Get it running
+
+1. Download [Steerbar-instalador.exe](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-instalador.exe) and open it. It installs just for you and doesn’t ask for administrator rights. Windows will warn you that it doesn’t recognize the app, because code signing costs money and Steerbar doesn’t have it yet: click **More info** and then **Run anyway**.
+2. The first time you open it, **Getting started** takes you through connecting Claude and ChatGPT, how the card looks and how you’ll use it. You can skip these steps, and go back to them whenever you like from **Options**. After that, Steerbar collapses into a floating face: hover over it to open it.
+3. Click **Connect Claude**. This copies a plugin to `.claude\skills\steerbar`, inside your user folder. Nothing else changes.
+4. Start a new conversation in Claude’s **Code** tab. It’ll appear in Steerbar on its own. For conversations that were already open, you’ll see what they’re doing and their plan while you have them in the Claude window. To answer their permission requests here too, quit Claude completely, from its icon next to the clock, and open it again. You only need to do this once: when Steerbar updates, they keep going as if nothing had happened.
+5. Regular **ChatGPT** chats, such as Instant, and regular **Claude** chats appear in their tab when you open their window. Codex conversations running on your computer appear on their own. To answer Codex permission requests here, click **＋** and then **Answer permission requests here**. Next, open **Hooks** in ChatGPT’s settings and approve the Steerbar hook: until then, ChatGPT will ask you itself.
+
+## Using it
+
+### Watch
+
+- **Always in view.** What the agent is doing now and how long it has taken, the plan with its steps, the conversation’s title and your 5-hour usage, or the weekly one if that’s the one about to run out.
+- **Messages in progress and screenshots.** They make the card bigger for a while. Keep the mouse over it to read them before it shrinks back. The **Screenshots** button brings the pictures back.
+- **When it finishes**, the result opens in a reading panel. You can copy it, reply or let it close on its own. If you have a draft or a pending permission request, the result waits. If several finish, they open one at a time.
+- **The icons on the bar.** These are the agents: Claude, ChatGPT and the ones your plugins add. Click one to see its conversations; click it again to open the list. Double-clicking tries to bring its app to the front. Each one has its own color, which you can see before you open it.
+- **Tabs.** These are the open conversations. Until you choose one, the card goes to whichever is working. If another one needs you, the card switches to it; if you go back to yours, it leaves the other for later. Each tab keeps what you were writing, and the one for regular ChatGPT chats has a lightning bolt.
+- **Marks.** They tell you what’s happening where you aren’t looking: coral means it’s working, yellow means it’s waiting for you and green means it has finished and you haven’t seen it yet. The face and its colored dot say the same at a glance.
+- **All conversations.** Click the card’s title, or the arrow that appears when there are more than five. That list is also where you go back to **Automatic**.
+- **The context ring.** It opens **Performance**: the speed, the context, the limits and **Session stats**, the scoreboard for the whole conversation (time worked, actions, tokens, best streak without a failure, files, permissions and subagents). Hover over it to see **Subagents** and **Full reply**.
+
+### Answer
+
+- **Permission requests and questions.** Answer with the buttons, or write to deny a request and say what to do instead. You can also answer in the app; Steerbar notices and clears the request. **Always** saves a rule for that project: the rule is shown underneath, and you have to hold the button for it to count.
+- **You see everything before you allow it.** The whole command or file, including any invisible characters, marked with their code, like `‹U+202E›`. Anything too long to show in full can only be answered in its own app.
+- **If a subagent asks**, an amber tab appears with a shield and the number of requests. Open it and choose which one to answer. Each one keeps its own draft, and you can keep writing in the chat in the meantime.
+
+### Write
+
+- **A message.** Hover over the card, click the text box, write and press Enter. When you send it, the focus goes back to what you were using. Escape takes you back too.
+- **A new conversation.** Click **＋**, choose **New Claude session** or **New ChatGPT chat** and write the first message. It opens in the app’s window, which has to be open, and stays in the background. Claude uses the folder selected there.
+- **Dictation.** The first time, the microphone offers to download it. It’s 522 MB, from GitHub, and takes up about 700. After that:
+  - **Hold Ctrl and the key to the left of 1** (the backtick, on a US keyboard) and talk, even while you’re in a game. Release it to finish, and tap it to send the message.
+  - **Tap it with nothing written**, or click the microphone, to go hands-free. It stops on its own when you stop talking.
+  - You can also dictate the answer to a question, or deny a permission request and say what to do instead.
+- **Capture part of the screen.** Right-click the **Screenshots** button and drag. It’s copied when you let go; Escape or the right button cancels. From the thumbnail you can open Claude or ChatGPT, choose the conversation and paste with Ctrl + V.
+
+### Arrange it your way
+
+- **Move it.** Drag any part of the card. The bar and the text box tuck in while it moves, and come back when you let go. If you put it in the bottom half of the screen, it grows upwards. Double-click an empty strip on one side to send it to the other side of the monitor; the top or bottom strip moves it up or down.
+- **Move it from anywhere.** Hold Shift and drag with the right button, even over another app or on another screen. Let go slowly to place it precisely, or give it a push so it glides and slows down on its own. This shortcut takes over Shift + right-click even if you don’t drag. To free it, uncheck **Move from anywhere with Shift + right-click** in the menu of the icon next to the clock.
+- **Keep it still.** The pin, at the top right, fixes the card where it is, and it’ll still be there the next time you open it. While it’s pinned, dragging doesn’t move or resize it. Click the pin again to release it.
+- **Size.** Drag a corner to adjust the width, between 294 and 400 pixels.
+- **Put it away.** The **×** on the bar collapses the card into the face. The one on a panel closes the panel. The one on a tab, or a middle click, hides the tab without closing the conversation: to get it back, look for it in the list. Pending permission requests still show up. When nothing is going on, the card collapses on its own after a few minutes: one, five, ten, fifteen or never.
+- **Tabs, your way.** Right-click one to rename it, pin it or add it to your selection. Right-click an agent’s icon to filter; in Claude you can stick to a single project. **All** brings back the view you had before.
+- **Light or dark.** Under **＋ › Appearance**. Plugins can bring more.
+- **Options.** Right-click the face, or go to **＋**. Animations stay still if Windows is set to reduce motion.
+- **Language.** In **Getting started** or **Options**, choose **Automatic**, **Español** or **English**. Automatic uses the first of your Windows languages that has a translation. If none of them does, it uses English. Your choice is saved on this computer and applies right away.
+- **Your own screenshots.** Steerbar doesn’t appear in any. If you want it in yours, check **Include Steerbar in my screenshots** in the menu of the icon next to the clock. It never appears in the ones an agent takes.
+- **Quit.** Right-click that same icon and choose **Quit**.
+
+## Plugins and themes
+
+**＋ › Plugins** shows the ones you have, and lets you turn them on and off. To add one, click **Open plugins folder**, copy its folder there and it’ll appear in the list.
+
+- **A new one starts turned off.** Before you turn it on, you see which program it runs and what you’ll be able to do with it. A plugin can do anything on your computer that you can: only turn it on if you trust whoever made it.
+- **If its folder changes**, Steerbar asks you to approve it again.
+- **A plugin can’t approve permission requests or send messages** to Claude or ChatGPT. If it brings an agent, you can write to that agent and answer it from the card, if it allows that. If it listens to the others, that’s made clear before you turn it on.
+- **Themes** are chosen under **＋ › Appearance**. They only change colors, fonts, sizes and backgrounds: they don’t run anything.
+
+Steerbar makes three. They come separately, in [Steerbar-plugins.zip](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-plugins.zip): unzip it and copy the ones you want into the plugins folder.
+
+| Plugin | What it does |
+| --- | --- |
+| **Hermes** | Shows the Hermes conversations on this computer in real time, across all its profiles. View only |
+| **Pi** | The same for Pi. View only |
+| **Mati’s themes** | Warm paper for Claude, graphite for ChatGPT and black with a spectrum for Hermes |
+
+Want to make one? The [guide](plugins/README.md) starts with a complete agent in 40 lines, and the one for [themes](plugins/THEMES.md), with two files.
+
+## With ChatGPT
+
+- For regular chats, you see the conversation that’s open in its window. If you’ve just opened it minimized, nothing shows until you’ve looked at it once.
+- It reads your message at the end of the turn, not halfway through. If it was idle, that takes a few seconds; in Codex, up to 10. Steerbar tells you when it has been read and, if it doesn’t get there, puts it back in the text box.
+- If you’ve stopped Codex, it won’t read messages until you write to it in its own window.
+- Codex permission requests are allowed or denied one at a time: there’s no **Always**. If you have ChatGPT in front of you, or click **Answer in ChatGPT**, it asks you itself.
+- If you’ve set ChatGPT to review permission requests on its own, Steerbar stays out of it. Those reviews appear grouped under **Subagents**.
+- Some questions keep it waiting until you answer in its window. Steerbar shows them in full, but you can’t answer those from here.
+- It doesn’t write down its plan unless you turn that on. Under **＋**, click **Enable plan tracking**: Steerbar changes only that ChatGPT setting, and it applies to the conversations you start from then on.
+
+## With Claude projects and cloud sessions
+
+- They don’t run on your computer, so Steerbar reads them from the Claude window. You see the one you have open, even if the window is covered.
+- You see the title, the plan, what it’s doing at each moment, its messages and how long it has been going since Steerbar first saw it. You don’t see subagents or screenshots.
+- You can write to them while they work, too. If they ask for permission, you answer in Claude.
+
+## How it works
+
+- **Everything stays on your computer.** It doesn’t use any AI API. The only tokens spent are the ones for the messages you send.
+- **Claude Code:** a plugin inside it sends what happens in each session to Steerbar, through `127.0.0.1`.
+- **Regular chats** in ChatGPT and Claude don’t store anything on the computer. Steerbar reads their window the way a screen reader would, and writes in their text box and presses send the same way. It doesn’t bring the window to the front or take your focus. Claude projects and cloud sessions work the same.
+- **Codex:** it reads the files where Codex keeps each conversation, in `.codex`. Your messages go into its queue, the same one its terminal program uses. If a new version changes that queue, Steerbar writes nothing and tells you.
+- **Plugins** are separate programs, tied to Steerbar: if it closes, they close. They talk to it through standard input and output, with no ports or keys.
+- **Only the Steerbar window approves permission requests.** Its key lives in memory. The one for the Claude plugin, which is on disk, can’t do that. Nor can it change a request you’re already looking at.
+- It doesn’t take pictures of the screen or change anything in the apps. While an agent is looking at your screen or moving the mouse, Steerbar isn’t in its screenshot and its clicks go right through.
+- Dictation turns speech into text on your computer, without the internet. It takes up almost 1 GB of memory while you use it and frees it after three minutes.
+- In `.steerbar`, in your user folder, it keeps the window’s position, your settings, the plugins and `registro.txt`, a technical log with no messages, commands or titles.
+- If a window shows something Steerbar doesn’t understand, it writes down in `.steerbar`, in a file that starts with `ventana-`, which boxes and buttons the window has and how long the texts are, never what they say. It helps fix things if the app changes. With a file called `mirar.txt` in that folder, it always does this.
+- **New versions.** Steerbar checks GitHub every six hours, without sending anything of yours. If there’s one, it downloads it, checks that it’s signed by the developer and switches to it on its own when nothing is waiting for you. The previous one is kept in the `version-anterior` folder, next to the program, in case you want to go back. To stop looking for them, uncheck **Check for updates** in **Options**.
+
+## Known limits
+
+- The card and the menu next to the clock are in Spanish and English. Changing Steerbar’s language leaves messages, commands and names just as they arrive; a plugin is described in your language only if its author has translated it. The Claude and ChatGPT windows have been tested in Spanish and English.
+- In Claude, it doesn’t see Cowork. For projects and the cloud, only what’s open in its window.
+- In regular ChatGPT chats it doesn’t see images, and the tokens are an estimate.
+- You can’t write to Hermes or Pi from here yet.
+- The plan appears when the agent makes one. If there isn’t one, you see the latest actions instead.
+- Some games with anti-cheat (Vanguard, EasyAntiCheat…) may be suspicious of any window placed on top. With those, close Steerbar before you play.
+- With a game running as administrator, Windows may not notice that you’ve released the dictation key. Tap it instead: once to start, once to finish and once to send.
+- With a game in exclusive fullscreen, nothing shows on top. Use borderless window mode.
+- If a company manages your Claude account, permission requests may only be answerable in Claude. Steerbar tells you so.
+
+## Uninstall it
+
+In Windows, go to **Settings › Apps › Installed apps**, find **Steerbar** and click **Uninstall**. Before leaving, it disconnects from Claude and ChatGPT. To delete your settings, your plugins and dictation too, check the box that appears when you uninstall.
+
+## Made by others
+
+Dictation uses the Parakeet TDT 0.6B v3 model, by NVIDIA (CC BY 4.0 license), and the sherpa-onnx engine (Apache 2.0) with ONNX Runtime (MIT).
+
+Claude belongs to Anthropic, and ChatGPT and Codex belong to OpenAI. Steerbar doesn’t belong to either company and isn’t affiliated with them.
+
+## License
+
+Steerbar is free software, under the [GPL 3.0](https://github.com/steerbar/steerbar/blob/main/LICENSE) license: you can use it, see how it’s made, change it and share it. If you distribute a version of your own, it has to carry the same license and its source code. It’s provided as is, with no warranty.
+
+What’s in the `plugins/` folder is under the [MIT](https://github.com/steerbar/steerbar/blob/main/plugins/LICENSE) license: what you make with those pieces is yours and can carry any license you like.
+
+The Steerbar name, the face and the logo aren’t covered by either one: a version of your own has to be called something else.
+
+## For anyone working on the code
+
+- `plugin/`: the plugin that goes inside Claude Code (JavaScript).
+- `app/nucleo/`: receives the data, opens the plugins and serves it all to the interface (Rust). `cargo run -p steerbar-nucleo` opens it without a window, so you can see it in a browser.
+- `app/ventana/`: the Windows window (Rust and Tauri).
+- `app/idiomas/`: the translations. To add a language, start from `en.json` and follow the guide in that folder.
+- `interfaz/`: the card. How it looks is in `tarjeta.css` and `skins.css`, and how it moves, in `movimiento.js`.
+- `plugins/`: the ones that come with Steerbar, the example ones and the pieces for making more.
+
+To build it on Windows, you need Rust and Microsoft’s C++ build tools. Then, inside `app`, run `cargo build --release --locked -p steerbar`. The comments and the folder names are in Spanish.
