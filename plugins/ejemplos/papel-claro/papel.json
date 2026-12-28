@@ -1,0 +1,28 @@
+{
+  "id": "papel",
+  "name": "Papel claro",
+  "description": "Fondo crema, tinta oscura y barro en los detalles.",
+  "values": {
+    "surface": "#fbf7ef",
+    "raised": "#efe8da",
+    "button": "#e4dbc9",
+    "edge": "#d8cdb8",
+    "rule": "#e4dbc9",
+    "inactive": "#efe8da",
+    "select": "#e4d3bd",
+
+    "primary": "#2b2620",
+    "secondary": "#4d463c",
+    "quiet": "#6f6658",
+
+    "brand": "#a4502a",
+    "brand-text": "#ffffff",
+    "allow": "#2b2620",
+    "allow-text": "#fbf7ef",
+    "send": "#a4502a",
+    "send-text": "#ffffff",
+
+    "corner": 18,
+    "tab-corner": 11
+  }
+}

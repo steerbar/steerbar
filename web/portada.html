@@ -1,0 +1,84 @@
+<p class="estado">{{estado}}</p>
+<h1 class="lema">Menos ruido.<br><span>Más control.</span></h1>
+<p class="lead">Claude y ChatGPT trabajan. Steerbar te enseña qué hacen, te avisa cuando te necesitan y te deja contestar sin salir de lo que estés haciendo.</p>
+<p class="botones">{{descarga}}<a class="boton suave" href="hacer-un-plugin.html">{{icono plugin}}Hacer un plugin</a>{{github}}</p>
+
+<figure class="juego e0" id="juego">
+  <svg class="paisaje" viewBox="0 0 76 52" preserveAspectRatio="xMinYMid slice" aria-hidden="true">
+    <path fill="var(--cielo)" d="M-60-90H160V120H-60z"/>
+    <circle cx="28" cy="10" r="4.4" fill="var(--sol)"/>
+    <path fill="var(--lejos)" d="M-60 38Q8 21 34 35T160 28V160H-60z"/>
+    <path fill="var(--cerca)" d="M-60 44Q20 34 160 44V160H-60z"/>
+  </svg>
+  <button type="button" class="jugador" id="jugador" aria-label="Saltar"><i></i><i></i></button>
+  <span class="record" id="record" aria-hidden="true">+20 %</span>
+  <span class="cartel" id="cartel">{{foto permiso}}</span>
+  <iframe id="tarjeta" src="muestra/index.html" title="La tarjeta de Steerbar, con datos inventados"></iframe>
+  <figcaption id="cuenta" aria-live="polite">Pulsa en el muñeco para saltar.</figcaption>
+</figure>
+<div class="casos" id="casos" role="group" aria-label="Qué enseña la tarjeta">
+  <button type="button" data-caso="encargo" data-escena="0" aria-pressed="true">Un encargo entero</button>
+  <button type="button" data-caso="pregunta" data-escena="1" aria-pressed="false">Una pregunta</button>
+  <button type="button" data-caso="varias" data-escena="2" aria-pressed="false">Varias a la vez</button>
+  <button type="button" data-caso="agente" data-escena="3" aria-pressed="false">Otro agente</button>
+  <button type="button" data-caso="apariencia" data-escena="1" aria-pressed="false">Otra apariencia</button>
+</div>
+<p class="menor">Es la tarjeta de verdad, con datos inventados. Sus botones funcionan.</p>
+
+<h2 id="que-puedes-hacer">Qué puedes hacer</h2>
+<div class="tarjetas">
+  <a href="mirar.html"><span class="mini e2">{{paisaje}}{{foto trabaja}}</span><strong>Verlo de reojo</strong><span>Qué hace ahora, el plan y cuánto lleva. Sin cambiar de ventana.</span></a>
+  <a href="contestar.html"><span class="mini e1">{{paisaje}}{{foto permiso}}</span><strong>Contestar al momento</strong><span>El comando entero delante, y dos botones.</span></a>
+  <a href="escribir.html"><span class="mini e0">{{paisaje}}{{foto dictar}}</span><strong>Escribir o dictar</strong><span>Mantén Ctrl + º y habla, aunque estés en un juego.</span></a>
+  <a href="mirar.html#las-pestanas"><span class="mini e3">{{paisaje}}{{foto pestanas}}</span><strong>Llevar varias a la vez</strong><span>Una pestaña por conversación, y una marca en la que te necesita.</span></a>
+  <a href="plugins.html"><span class="mini e2">{{paisaje}}{{foto plugins}}</span><strong>Añadir otros agentes</strong><span>Hermes, Pi o el tuyo. Un plugin es una carpeta.</span></a>
+  <a href="apariencias.html"><span class="mini e1">{{paisaje}}{{foto papel}}</span><strong>Cambiarle la cara</strong><span>Colores, letra y fondos, en un archivo. Sin código.</span></a>
+</div>
+
+<h2 id="en-marcha">En marcha en tres pasos</h2>
+<ol class="pasos">
+  <li><strong>Descárgala y ábrela.</strong> Son 3 MB. Sale una cara flotante: pasa el ratón por ella y se abre la barra.</li>
+  <li><strong>Sigue los primeros pasos.</strong> Conectas Claude con un botón y eliges cómo la quieres ver. ChatGPT y Codex salen solos.</li>
+  <li><strong>Sigue a lo tuyo.</strong> Cuando un agente te necesite, la cara te lo dice con un punto de color.</li>
+</ol>
+<p>Los detalles están en <a href="instalar.html">Ponerlo en marcha</a>.</p>
+
+<h2 id="con-que-funciona">Con qué funciona</h2>
+<div class="tabla" tabindex="0"><table class="cuadro">
+  <thead><tr><th scope="col">Agente</th><th scope="col">Verlo</th><th scope="col">Escribirle</th><th scope="col">Darle permiso</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">{{icono claude}}Claude Code, en tu ordenador</th><td>Sí</td><td>Sí</td><td>Sí</td></tr>
+    <tr><th scope="row">{{icono chatgpt}}Codex, en tu ordenador</th><td>Sí</td><td>Sí</td><td>Sí, de uno en uno</td></tr>
+    <tr><th scope="row">{{icono chatgpt}}Chat normal de ChatGPT</th><td>Sí</td><td>Sí</td><td>No pide</td></tr>
+    <tr><th scope="row">{{icono claude}}Chat normal de Claude</th><td>Sí</td><td>Sí</td><td>No pide</td></tr>
+    <tr><th scope="row">{{icono nube}}Proyectos y nube de Claude</th><td>La que tengas abierta</td><td>Sí</td><td>En su ventana</td></tr>
+    <tr><th scope="row">{{icono plugin}}Hermes y Pi, con su plugin</th><td>Sí</td><td>Todavía no</td><td>Todavía no</td></tr>
+    <tr><th scope="row">{{icono agente}}El tuyo, con un plugin</th><td>Sí</td><td>Si tú quieres</td><td>Si tú quieres</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="hazle-un-plugin">Hazle un plugin</h2>
+<p>Dentro va lo justo. Todo lo demás se añade, y puede hacerlo cualquiera: un plugin es una carpeta con una ficha y, si trae un agente, su programa. Este ya funciona:</p>
+<div class="hojas">
+  <div role="tablist" aria-label="Los archivos del plugin"><button type="button" role="tab" id="t1" aria-controls="h1" aria-selected="true">La ficha</button><button type="button" role="tab" id="t2" aria-controls="h2" aria-selected="false" tabindex="-1">En JavaScript</button><button type="button" role="tab" id="t3" aria-controls="h3" aria-selected="false" tabindex="-1">En Python</button></div>
+  <div role="tabpanel" id="h1" aria-labelledby="t1">{{codigo steerbar.json}}</div>
+  <div role="tabpanel" id="h2" aria-labelledby="t2" hidden>{{codigo loro.mjs}}</div>
+  <div role="tabpanel" id="h3" aria-labelledby="t3" hidden>{{codigo loro.py}}</div>
+</div>
+<p>Pon en la misma carpeta la pieza que habla con Steerbar, <a href="kit/steerbar.mjs" download>steerbar.mjs</a> o <a href="kit/steerbar.py" download>steerbar.py</a>, y cópiala <a href="hacer-un-plugin.html#el-primero-en-dos-minutos">donde los plugins</a>. Sale apagado: solo lo enciendes tú, y antes ves qué va a poder hacer.</p>
+{{encargo}}
+
+<h2 id="lo-que-no-hace">Lo que no hace</h2>
+<ul class="noes">
+  <li><strong>No gasta tokens.</strong> No usa ninguna API de IA: solo se gastan los de los mensajes que tú envías.</li>
+  <li><strong>No manda nada fuera.</strong> Todo se queda en tu ordenador, y el dictado también.</li>
+  <li><strong>No te quita el foco.</strong> Solo lo coge cuando pulsas para escribir, y luego lo devuelve.</li>
+  <li><strong>No aprueba nada sin ti.</strong> Ni por pasar el tiempo, ni desde un plugin.</li>
+</ul>
+
+<div class="atajos">
+  <a href="instalar.html">{{icono bajar}}Ponerlo en marcha{{icono sigue}}</a>
+  <a href="hacer-un-plugin.html">{{icono codigo}}Hacer un plugin{{icono sigue}}</a>
+  <a href="apariencias.html">{{icono skin}}Hacer una apariencia{{icono sigue}}</a>
+  <a href="como-funciona.html">{{icono candado}}Cómo funciona{{icono sigue}}</a>
+</div>

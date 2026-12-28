@@ -1,0 +1,244 @@
+"""Para hacer un plugin de Steerbar en Python. Copia este archivo en la carpeta de tu plugin: no hay
+que instalar nada más.
+
+    from steerbar import Steerbar
+
+    app = Steerbar()
+    app.session('1', {'name': 'Arregla el inicio', 'status': 'busy'}, 'Voy a mirarlo.')
+
+    @app.on('message')
+    def message(session, text):
+        app.session(session, {'status': 'idle'}, 'Me has dicho: ' + text)
+
+    app.run()
+
+Steerbar abre tu programa y habláis por líneas de JSON; este archivo pone las líneas. Cuenta cada
+conversación entera las veces que quieras: a la app solo le va lo que cambia.
+"""
+import base64
+import json
+import os
+import queue
+import sys
+import threading
+import traceback
+
+# Lo que se espera a que un mensaje se dé por entregado si tu función sigue trabajando con él
+LONG = 1.5
+
+
+class Steerbar:
+    def __init__(self):
+        # Por la salida normal se habla con la app. Lo que apuntes con print va a registro.txt
+        self._out, sys.stdout = sys.stdout.buffer, sys.stderr
+        self._lock = threading.RLock()
+        self._told, self._asked, self._ears, self._count = {}, {}, {}, 0
+        self._todo = queue.Queue()
+        # Lo que hacen los demás agentes, si tu plugin escucha: id → todo lo que se sabe de ella
+        self.sessions = {}
+        # Los permisos y las preguntas de los demás que esperan respuesta
+        self.requests = {}
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        hello = json.loads(line)
+        # Donde puedes guardar lo tuyo. Tu carpeta no la toques: si cambia, la persona tiene que darla
+        # por buena otra vez.
+        self.data = hello['data']
+        self.version, self.language = hello['version'], hello['language']
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._work, daemon=True).start()
+
+    # ---------- Si traes un agente ----------
+
+    def session(self, id, state=None, said=''):
+        """Cuenta cómo está una conversación. Todo es opcional: lo que no digas, Steerbar lo deduce.
+
+        `state` puede llevar name, project, cwd, model, status ('idle', 'busy' o 'waiting'), tasks,
+        tools, agents, context y pace. `said` es lo último que ha escrito tu agente, entero.
+        """
+        with self._lock:
+            fresh = id not in self._told
+            told = self._told.setdefault(id, {'set': {}, 'said': ''})
+            new = {name: value for name, value in (state or {}).items() if name not in told['set'] or told['set'][name] != value}
+            talks = bool(said) and said != told['said']
+            if not (fresh or new or talks):
+                return
+            news = {'type': 'session', 'id': id, 'set': new}
+            if talks:
+                news['said'] = told['said'] = said
+            # Una copia: si luego cambias la tuya, tiene que notarse la diferencia
+            told['set'].update(json.loads(json.dumps(new)))
+            self._tell(news)
+
+    def bye(self, id):
+        """Esa conversación se ha cerrado"""
+        with self._lock:
+            if self._told.pop(id, None):
+                self._tell({'type': 'bye', 'id': id})
+
+    def only(self, open):
+        """Cierra las que no estén en la lista"""
+        with self._lock:
+            for id in set(self._told) - set(open):
+                self.bye(id)
+
+    def ask(self, session, request, id=None):
+        """Pide permiso o pregunta algo, y espera la respuesta. Hace falta "can": ["ask"].
+
+            answer = app.ask('1', {'tool': 'Bash', 'input': {'command': 'npm test'}})
+            if answer and answer['action'] == 'once': ...
+
+        Devuelve None si ya no hace falta o no se ha podido enseñar. Una acción 'app' es que la persona
+        prefiere contestar en tu agente.
+        """
+        with self._lock:
+            self._count += 1
+            id = id or f'p{self._count}'
+            wait = self._asked[id] = queue.Queue()
+            self._tell({'type': 'ask', 'session': session, 'id': id, 'request': request})
+        return wait.get()
+
+    def closed(self, id):
+        """Ese permiso o esa pregunta ya se ha resuelto en otra parte"""
+        with self._lock:
+            wait = self._asked.pop(id, None)
+            if wait:
+                self._tell({'type': 'closed', 'id': id, 'by': 'app'})
+                wait.put(None)
+
+    def image(self, session, data, id=None, mime='image/png', tool=''):
+        """Enseña una captura. `data` son los bytes de la imagen."""
+        with self._lock:
+            self._count += 1
+            self._tell({'type': 'image', 'session': session, 'id': id or f'i{self._count}', 'mime': mime, 'tool': tool, 'data': base64.b64encode(data).decode()})
+
+    def usage(self, limits):
+        """Lo gastado de tu cuenta: [{'kind': 'five_hour' o 'seven_day', 'percentUsed': 40, 'resetsAt': '2027-01-01T10:00:00Z'}]"""
+        self._tell({'type': 'usage', 'limits': limits})
+
+    # ---------- Lo que pasa ----------
+
+    def on(self, what):
+        """Avisa a tu función cuando pasa algo.
+
+        De tu agente: 'message' (session, text), la persona le ha escrito; 'new' (text), quiere empezar
+        una conversación, y puedes devolver su id. Si tu función falla, la tarjeta dice por qué.
+
+        De los demás, si tu plugin escucha: 'change' (conversación, lo que ha cambiado), 'gone'
+        (conversación), 'request' (permiso o pregunta) y 'closed' (permiso o pregunta, quién la ha
+        resuelto).
+        """
+        def add(ear):
+            self._ears.setdefault(what, []).append(ear)
+            return ear
+        return add
+
+    def run(self):
+        """Se queda escuchando hasta que Steerbar se cierra"""
+        threading.Event().wait()
+
+    def _tell(self, news):
+        with self._lock:
+            try:
+                self._out.write(json.dumps(news, ensure_ascii=False).encode() + b'\n')
+                self._out.flush()
+            except OSError:
+                os._exit(0)
+
+    def _read(self):
+        for line in sys.stdin.buffer:
+            try:
+                news = json.loads(line)
+            except ValueError:
+                continue
+            if news['type'] == 'answer':
+                # Aparte: quien la espera puede ser la función que está ocupando la cola
+                with self._lock:
+                    wait = self._asked.pop(news['request'], None)
+                    if news['answer']:
+                        self._tell({'type': 'closed', 'id': news['request'], 'by': 'steerbar'})
+                if wait:
+                    wait.put(news['answer'])
+            else:
+                self._todo.put(news)
+        os._exit(0)
+
+    def _work(self):
+        while True:
+            try:
+                self._hear(self._todo.get())
+            except Exception:
+                traceback.print_exc()
+
+    def _emit(self, what, *news):
+        for ear in self._ears.get(what, []):
+            try:
+                ear(*news)
+            except Exception:
+                traceback.print_exc()
+
+    def _deliver(self, news):
+        kind, id, session = news['type'], news['id'], news.get('session')
+        about = {'session': session, 'text': news['text']} if kind == 'message' else {'text': news['text']}
+        done = threading.Event()
+        lock = threading.Lock()
+
+        def result(status, reason='', to=session):
+            with lock:
+                if not done.is_set():
+                    done.set()
+                    self._tell({'type': 'result', 'session': to, 'id': id, 'status': status, 'reason': reason})
+        # Contestar puede llevarle un rato: el mensaje ya le ha llegado
+        timer = threading.Timer(LONG, result, ['delivered'])
+        timer.daemon = True
+        timer.start()
+        try:
+            if not self._ears.get(kind):
+                raise RuntimeError('este plugin no recibe mensajes')
+            made = self._ears[kind][0](**about)
+            result('delivered', to=session or (made if isinstance(made, str) else None))
+        except Exception as e:
+            traceback.print_exc()
+            result('refused', str(e))
+        timer.cancel()
+
+    def _hear(self, news):
+        kind = news['type']
+        if kind in ('message', 'new'):
+            self._deliver(news)
+        elif kind == 'now':
+            # Cómo está todo. Llega al empezar, y otra vez si te has quedado atrás
+            now = {one['id'] for one in news['sessions']}
+            for one in news['sessions']:
+                self._change(one['id'], {**one['set'], 'online': one['online'], 'text': one['text']['add']})
+            for id in set(self.sessions) - now:
+                self._hear({'type': 'gone', 'session': id})
+            asked = {one['id'] for one in news['requests']}
+            for id in set(self.requests) - asked:
+                self._hear({'type': 'closed', 'request': id, 'by': 'app'})
+            for one in news['requests']:
+                if one['id'] not in self.requests:
+                    self._hear({'type': 'request', 'request': one})
+        elif kind == 'session':
+            self._change(news['session'], {**news['set'], 'online': news['online']})
+        elif kind == 'text':
+            # Los sitios vienen contados como los cuenta JavaScript, donde un emoji ocupa dos
+            before = self.sessions.get(news['session'], {}).get('text', '').encode('utf-16-le')
+            self._change(news['session'], {'text': before[:news['at'] * 2].decode('utf-16-le', 'ignore') + news['add']})
+        elif kind == 'gone':
+            one = self.sessions.pop(news['session'], None)
+            if one:
+                self._emit('gone', one)
+        elif kind == 'request':
+            self.requests[news['request']['id']] = news['request']
+            self._emit('request', news['request'])
+        elif kind == 'closed':
+            one = self.requests.pop(news['request'], None)
+            if one:
+                self._emit('closed', one, news['by'])
+
+    def _change(self, id, set):
+        one = self.sessions.setdefault(id, {'id': id, 'text': ''})
+        one.update(set)
+        self._emit('change', one, set)

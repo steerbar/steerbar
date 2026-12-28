@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "id": "hermes",
+  "name": "Hermes",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Enseña en directo lo que hace Hermes en este ordenador, en todos sus perfiles. Solo lee sus conversaciones: no escribe en ellas.",
+  "run": ["hermes"],
+  "agent": { "icon": "icono.svg", "color": "#c098ff" }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "clara",
+  "name": "Clara",
+  "description": "Blanca, con el color de cada agente",
+  "values": {
+    "surface": "#ffffff", "panel": "#ffffff", "raised": "#f1f1f3", "button": "#e6e6ea", "edge": "#d9d9df", "rule": "#e6e6ea", "inactive": "#ececf0", "select": "#dcdce3",
+    "primary": "#1d1d21", "title": "#0d0d10", "secondary": "#4a4a52", "quiet": "#6a6a73",
+    "brand": "#55555f", "brand-text": "#ffffff", "allow": "#1d1d21", "allow-text": "#ffffff", "send": "#1d1d21", "send-text": "#ffffff", "main": "#1d1d21", "main-text": "#ffffff"
+  },
+  "apps": {
+    "claude": { "brand": "#b4532a" },
+    "chatgpt": { "brand": "#2563b8" }
+  }
+}

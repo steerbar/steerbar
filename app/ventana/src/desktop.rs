@@ -1,0 +1,448 @@
+//! Lo que depende del sistema. En Windows se le habla directamente, porque las funciones de más
+//! alto nivel activan la ventana al enseñarla o al cambiarla y le quitarían el foco al juego.
+
+/// Un rectángulo de la pantalla, en píxeles de los de verdad
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[cfg(windows)]
+pub use windows::{Desktop, alert};
+
+#[cfg(windows)]
+mod windows {
+    use std::mem::{size_of, zeroed};
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use steerbar_nucleo::note;
+    use tauri::WebviewWindow;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_H, VK_LBUTTON, VK_LWIN, VK_RBUTTON,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, MB_ICONERROR, MessageBoxW,
+        SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    use super::Area;
+
+    impl From<RECT> for Area {
+        fn from(r: RECT) -> Self {
+            Self { left: r.left.into(), top: r.top.into(), right: r.right.into(), bottom: r.bottom.into() }
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    pub fn alert(text: &str) {
+        unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("Steerbar").as_ptr(), MB_ICONERROR) };
+    }
+
+    pub struct Desktop {
+        hwnd: isize,
+        /// La ventana que tenía el foco antes de que escribieras en Steerbar
+        before: AtomicIsize,
+        /// Si sale en las capturas de pantalla
+        captured: AtomicBool,
+    }
+
+    impl Desktop {
+        pub fn new(window: &WebviewWindow) -> tauri::Result<Self> {
+            Ok(Self::of(window.hwnd()?.0 as isize))
+        }
+
+        fn of(hwnd: isize) -> Self {
+            let desktop = Self { hwnd, before: AtomicIsize::new(0), captured: AtomicBool::new(false) };
+            // Ni en la barra de tareas ni en Alt+Tab
+            desktop.restyle(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_EX_APPWINDOW);
+            desktop
+        }
+
+        fn hwnd(&self) -> HWND {
+            self.hwnd as HWND
+        }
+
+        pub fn visible(&self) -> bool {
+            unsafe { IsWindowVisible(self.hwnd()) != 0 }
+        }
+
+        fn restyle(&self, add: u32, remove: u32) {
+            unsafe {
+                let old = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
+                let new = (old | add as isize) & !(remove as isize);
+                if new != old {
+                    SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, new);
+                }
+            }
+        }
+
+        pub fn show(&self) {
+            unsafe { ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE) };
+            // Windows puede olvidar esto al ocultar la ventana y volver a enseñarla
+            self.capture(self.captured.load(Ordering::Relaxed));
+            self.restyle(WS_EX_LAYERED, 0);
+            self.raise();
+        }
+
+        /// Con `false` no sale en ninguna captura ni grabación de la pantalla
+        pub fn capture(&self, visible: bool) {
+            self.captured.store(visible, Ordering::Relaxed);
+            let affinity = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+            if unsafe { SetWindowDisplayAffinity(self.hwnd(), affinity) } == 0 {
+                note("Windows no ha dejado cambiar si la ventana sale en las capturas");
+            }
+        }
+
+        pub fn hide(&self) {
+            self.unfocus();
+            unsafe { ShowWindow(self.hwnd(), SW_HIDE) };
+        }
+
+        /// La pone por encima de las demás que también están siempre encima
+        pub fn raise(&self) {
+            unsafe { SetWindowPos(self.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        }
+
+        pub fn put(&self, to: Area) {
+            let [x, y, right, bottom] = [to.left, to.top, to.right, to.bottom].map(|v| v.round() as i32);
+            unsafe { SetWindowPos(self.hwnd(), HWND_TOPMOST, x, y, right - x, bottom - y, SWP_NOZORDER | SWP_NOACTIVATE) };
+        }
+
+        /// Con `true`, el ratón la atraviesa y llega a lo que haya detrás
+        pub fn let_through(&self, through: bool) {
+            if through { self.restyle(WS_EX_TRANSPARENT, 0) } else { self.restyle(0, WS_EX_TRANSPARENT) }
+        }
+
+        /// Solo cuando pulsas en el cuadro de texto
+        pub fn focus(&self) {
+            let before = self.foreground();
+            if before != self.hwnd {
+                self.before.store(before, Ordering::Relaxed);
+            }
+            self.restyle(0, WS_EX_NOACTIVATE);
+            unsafe {
+                // Un movimiento de ratón vacío: Windows solo deja pasar al frente a quien haya
+                // tenido la última entrada, y el clic lo ha recibido el proceso de la página
+                SendInput(1, &zeroed::<INPUT>(), size_of::<INPUT>() as i32);
+                if SetForegroundWindow(self.hwnd()) == 0 {
+                    note("Windows no ha dado el foco a Steerbar");
+                }
+            }
+        }
+
+        pub fn is_focused(&self) -> bool {
+            self.foreground() == self.hwnd
+        }
+
+        /// Devuelve el foco a lo que estuvieras usando, si no te has ido ya a otra ventana
+        pub fn unfocus(&self) {
+            let before = self.before.swap(0, Ordering::Relaxed);
+            unsafe {
+                if before != 0 && self.foreground() == self.hwnd && IsWindow(before as HWND) != 0 {
+                    SetForegroundWindow(before as HWND);
+                }
+            }
+            self.restyle(WS_EX_NOACTIVATE, 0);
+        }
+
+        /// El dictado de Windows (Win + H) escribe donde esté el cursor
+        pub fn dictate(&self) {
+            self.focus();
+            thread::spawn(|| {
+                // El cuadro de texto tarda un instante en tener el cursor
+                thread::sleep(Duration::from_millis(200));
+                let key = |key: VIRTUAL_KEY, flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+                };
+                let keys = [key(VK_LWIN, 0), key(VK_H, 0), key(VK_H, KEYEVENTF_KEYUP), key(VK_LWIN, KEYEVENTF_KEYUP)];
+                unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
+            });
+        }
+
+        /// Qué ventana estás usando
+        pub fn foreground(&self) -> isize {
+            unsafe { GetForegroundWindow() as isize }
+        }
+
+        /// De qué programa es una ventana: el nombre de su `.exe`
+        pub fn program(&self, window: isize) -> Option<String> {
+            let (mut process, mut path, mut length) = (0, [0u16; 1024], 1024);
+            unsafe {
+                GetWindowThreadProcessId(window as HWND, &mut process);
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+                if handle.is_null() {
+                    return None;
+                }
+                let found = QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut length) != 0;
+                CloseHandle(handle);
+                found.then(|| String::from_utf16_lossy(&path[..length as usize]).rsplit('\\').next().map(str::to_owned))?
+            }
+        }
+
+        pub fn cursor(&self) -> Option<(f64, f64)> {
+            let mut p = POINT { x: 0, y: 0 };
+            (unsafe { GetCursorPos(&mut p) } != 0).then(|| (p.x.into(), p.y.into()))
+        }
+
+        /// Lo que ocupa la ventana
+        pub fn frame(&self) -> Option<Area> {
+            let mut r = RECT::default();
+            (unsafe { GetWindowRect(self.hwnd(), &mut r) } != 0).then(|| r.into())
+        }
+
+        /// La pantalla en la que está ese punto o, si no se da ninguno, la ventana, sin la barra de tareas
+        pub fn screen(&self, at: Option<(f64, f64)>) -> Option<Area> {
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            unsafe {
+                let monitor = match at {
+                    Some((x, y)) => MonitorFromPoint(POINT { x: x as i32, y: y as i32 }, MONITOR_DEFAULTTONEAREST),
+                    None => MonitorFromWindow(self.hwnd(), MONITOR_DEFAULTTONEAREST),
+                };
+                (GetMonitorInfoW(monitor, &mut info) != 0).then(|| info.rcWork.into())
+            }
+        }
+
+        pub fn scale(&self) -> f64 {
+            f64::from(unsafe { GetDpiForWindow(self.hwnd()) }.max(96)) / 96.0
+        }
+
+        /// Cualquiera de los dos: con el ratón para zurdos el principal es el derecho
+        pub fn button_down(&self) -> bool {
+            [VK_LBUTTON, VK_RBUTTON].iter().any(|b| unsafe { GetAsyncKeyState((*b).into()) } < 0)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ptr::null;
+        use std::sync::mpsc::channel;
+        use std::time::Instant;
+
+        use super::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, IsWindowVisible, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+        };
+
+        /// Una ventana corriente con su propio hilo y su cola de mensajes, como la de otro programa
+        fn window(style: u32, ex_style: u32) -> isize {
+            let (created, wait) = channel();
+            thread::spawn(move || unsafe {
+                let class = wide("STATIC");
+                let hwnd = CreateWindowExW(ex_style, class.as_ptr(), null(), WS_POPUP | style, 100, 100, 300, 200, null_mut(), null_mut(), null_mut(), null());
+                created.send(hwnd as isize).unwrap();
+                let mut message = zeroed();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&message);
+                }
+            });
+            wait.recv().unwrap()
+        }
+
+        fn soon(what: &str, test: impl Fn() -> bool) {
+            let start = Instant::now();
+            while !test() {
+                assert!(start.elapsed() < Duration::from_secs(3), "{what}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        #[test]
+        #[ignore = "mide cambios de posición de una ventana oculta, sin foco ni entradas"]
+        fn medir_arrastre_oculto() {
+            let desktop = Desktop::of(window(0, 0));
+            let screen = desktop.screen(None).unwrap();
+            let mut clock = crate::frames::Clock::new();
+            let mut count = 0;
+            let mut slowest = Duration::ZERO;
+            let start = Instant::now();
+            let mut last = start;
+            while start.elapsed() < Duration::from_secs(3) {
+                let now = Instant::now();
+                slowest = slowest.max(now - last);
+                last = now;
+                let _ = desktop.frame().unwrap();
+                let _ = desktop.cursor();
+                let scale = desktop.scale();
+                let x = screen.left + 100.0 + f64::from(count % 250);
+                let target = desktop.screen(Some((x, screen.top + 10.0))).unwrap();
+                desktop.put(Area { left: x, right: x + 564.0 * scale, ..target });
+                assert_eq!(desktop.frame().unwrap().left, x);
+                assert!(!desktop.visible());
+                count += 1;
+                clock.wait(target, now);
+            }
+            println!("{count} posiciones, {:.2} pasos/s, intervalo máximo {:.3} ms",
+                f64::from(count) / start.elapsed().as_secs_f64(), slowest.as_secs_f64() * 1000.0);
+        }
+
+        #[test]
+        fn sabe_de_que_programa_es_una_ventana() {
+            let desktop = Desktop::of(window(0, 0));
+            let own = std::env::current_exe().unwrap();
+            assert_eq!(desktop.program(desktop.hwnd).as_deref(), own.file_name().unwrap().to_str());
+            assert_eq!(desktop.program(0), None);
+        }
+
+        #[test]
+        fn no_quita_el_foco_salvo_para_escribir_y_luego_lo_devuelve() {
+            let game = window(WS_VISIBLE, 0);
+            unsafe { SetForegroundWindow(game as HWND) };
+            let hud = Desktop::of(window(0, WS_EX_TOPMOST | WS_EX_APPWINDOW));
+            let style = || unsafe { GetWindowLongPtrW(hud.hwnd(), GWL_EXSTYLE) } as u32;
+            let visible = || unsafe { IsWindowVisible(hud.hwnd()) } != 0;
+            let under_mouse = || unsafe { WindowFromPoint(POINT { x: 150, y: 150 }) } as isize;
+            let calm = |what: &str| {
+                thread::sleep(Duration::from_millis(150));
+                assert_eq!(hud.foreground(), game, "{what}");
+            };
+            soon("el juego tiene el foco", || hud.foreground() == game);
+
+            hud.show();
+            calm("al enseñarse");
+            assert!(visible());
+            assert_eq!(style() & (WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+            assert_eq!(style() & WS_EX_APPWINDOW, 0);
+
+            assert_eq!(under_mouse(), hud.hwnd);
+            hud.let_through(true);
+            assert_eq!(under_mouse(), game);
+            hud.let_through(false);
+            assert_eq!(under_mouse(), hud.hwnd);
+            calm("al dejar pasar el ratón");
+
+            hud.focus();
+            soon("Steerbar tiene el foco para escribir", || hud.foreground() == hud.hwnd);
+            hud.unfocus();
+            soon("el foco vuelve al juego", || hud.foreground() == game);
+            assert_ne!(style() & WS_EX_NOACTIVATE, 0);
+
+            let place = Area { left: 40.0, top: 60.0, right: 300.0, bottom: 500.0 };
+            hud.put(place);
+            assert_eq!(hud.frame(), Some(place));
+            let screen = hud.screen(None).unwrap();
+            assert!(screen.left <= 40.0 && screen.right >= 300.0 && screen.top <= 60.0, "{screen:?}");
+            assert_eq!(hud.screen(Some((41.0, 61.0))), Some(screen));
+            hud.raise();
+            hud.hide();
+            assert!(!visible());
+            hud.show();
+            assert!(visible());
+            calm("al moverse, ocultarse y volver");
+        }
+    }
+}
+
+/// Fuera de Windows solo se usa para probar la ventana durante el desarrollo
+#[cfg(not(windows))]
+pub use other::{Desktop, alert};
+
+#[cfg(not(windows))]
+mod other {
+    use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+
+    use super::Area;
+
+    pub fn alert(text: &str) {
+        eprintln!("{text}");
+    }
+
+    pub struct Desktop(WebviewWindow);
+
+    impl Desktop {
+        pub fn visible(&self) -> bool { self.0.is_visible().unwrap_or(false) }
+
+        pub fn new(window: &WebviewWindow) -> tauri::Result<Self> {
+            Ok(Self(window.clone()))
+        }
+
+        pub fn show(&self) {
+            let _ = self.0.show();
+        }
+
+        pub fn hide(&self) {
+            let _ = self.0.hide();
+        }
+
+        pub fn raise(&self) {}
+
+        pub fn capture(&self, _visible: bool) {}
+
+        pub fn put(&self, to: Area) {
+            let _ = self.0.set_size(PhysicalSize::new(to.right - to.left, to.bottom - to.top));
+            let _ = self.0.set_position(PhysicalPosition::new(to.left, to.top));
+        }
+
+        pub fn let_through(&self, through: bool) {
+            let _ = self.0.set_ignore_cursor_events(through);
+        }
+
+        pub fn focus(&self) {
+            let _ = self.0.set_focusable(true);
+            let _ = self.0.set_focus();
+        }
+
+        pub fn is_focused(&self) -> bool {
+            self.0.is_focused().unwrap_or_default()
+        }
+
+        pub fn unfocus(&self) {
+            let _ = self.0.set_focusable(false);
+        }
+
+        pub fn dictate(&self) {
+            self.focus();
+        }
+
+        pub fn foreground(&self) -> isize {
+            0
+        }
+
+        pub fn program(&self, _window: isize) -> Option<String> {
+            None
+        }
+
+        pub fn cursor(&self) -> Option<(f64, f64)> {
+            self.0.cursor_position().ok().map(|p| (p.x, p.y))
+        }
+
+        pub fn frame(&self) -> Option<Area> {
+            let (p, s) = (self.0.outer_position().ok()?, self.0.outer_size().ok()?);
+            Some(area(p, s))
+        }
+
+        pub fn screen(&self, at: Option<(f64, f64)>) -> Option<Area> {
+            let monitor = at.and_then(|(x, y)| self.0.monitor_from_point(x, y).ok()?);
+            let work = *monitor.or(self.0.current_monitor().ok()?).or(self.0.primary_monitor().ok()?)?.work_area();
+            Some(area(work.position, work.size))
+        }
+
+        pub fn scale(&self) -> f64 {
+            self.0.scale_factor().unwrap_or(1.0)
+        }
+
+        pub fn button_down(&self) -> bool {
+            false
+        }
+    }
+
+    fn area(p: PhysicalPosition<i32>, s: PhysicalSize<u32>) -> Area {
+        let (left, top) = (f64::from(p.x), f64::from(p.y));
+        Area { left, top, right: left + f64::from(s.width), bottom: top + f64::from(s.height) }
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "id": "loro",
+  "name": "Loro",
+  "version": "1.0.0",
+  "run": ["node", "loro.mjs"],
+  "agent": { "color": "#7fe0c3", "can": ["write"] }
+}

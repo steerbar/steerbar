@@ -1,0 +1,572 @@
+//! Lo que solo está en una ventana: el chat normal de ChatGPT y el de Claude, y los proyectos y las
+//! sesiones en la nube de Claude. No dejan nada en este ordenador, así que se leen de ella como lo haría un lector
+//! de pantalla, sin tocar la aplicación ni ponerla delante.
+
+mod claude;
+mod page;
+mod shape;
+#[cfg(any(not(windows), feature = "pretend"))]
+#[path = "pretend.rs"]
+mod window;
+#[cfg(all(windows, not(feature = "pretend")))]
+mod window;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{fs, thread};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
+
+use crate::hub::{Hub, TextPart};
+use crate::link::dir;
+use crate::note;
+use page::{Node, Page, Spot, View};
+use window::Eyes;
+
+/// Lo que se espera a que la aplicación haga caso de algo que se le ha pedido
+const PATIENCE: Duration = Duration::from_secs(8);
+/// Cada cuánto se mira el uso en una ventana que por lo demás no hace falta leer
+const USAGE: Duration = Duration::from_secs(15);
+/// Letras por token, para el contador: la ventana no dice los de verdad
+const LETTERS: usize = 4;
+
+fn now() -> i64 {
+    i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or_default()
+}
+
+/// Una aplicación de la que se leen las ventanas
+pub struct App {
+    id: &'static str,
+    name: &'static str,
+    program: &'static str,
+    view: fn(&Node) -> View,
+    /// El botón de empezar una conversación
+    fresh: fn(&Node) -> Option<Spot>,
+    /// Lo gastado de cada límite de la cuenta, si la ventana lo dice
+    usage: fn(&Node) -> Vec<(&'static str, f64)>,
+    /// Mientras contesta no admite otro mensaje, y lo que dice va creciendo
+    live: bool,
+    /// Cada cuánto se mira, si está trabajando y si no
+    pace: [u64; 2],
+}
+
+pub const CHATGPT: App = App { id: "chatgpt", name: "ChatGPT", program: "chatgpt.exe", view: page::view, fresh: page::fresh, usage: |_| vec![], live: true, pace: [400, 1000] };
+pub const CLAUDE: App = App { id: "claude", name: "Claude", program: "claude.exe", view: claude::view, fresh: claude::fresh, usage: claude::usage, live: false, pace: [1500, 3000] };
+
+/// Mira las ventanas de una aplicación y le cuenta a la tarjeta las conversaciones que enseñan
+pub fn follow(hub: &Hub, app: &'static App) {
+    let mut eyes = match Eyes::open() {
+        Ok(eyes) => eyes,
+        Err(reason) => return note(&format!("Las ventanas de {} no se pueden leer: {reason}", app.name)),
+    };
+    let mut talks: HashMap<isize, Vec<Talk>> = HashMap::new();
+    let (mut before, mut proven, mut nudged) = ("", false, Instant::now());
+    let mut first: Option<First> = None;
+    let mut measured: Option<Instant> = None;
+    for old in (0..10).map(|n| format!("claude-{n}.txt")) {
+        let _ = fs::remove_file(dir().join(old));
+    }
+    loop {
+        let start = Instant::now();
+        let windows = eyes.windows(app.program);
+        let mut seen = if windows.is_empty() { "cerrada" } else { "" };
+        talks.retain(|window, talks| {
+            let open = windows.contains(window);
+            if !open {
+                talks.iter_mut().for_each(|talk| talk.leave(hub));
+            }
+            open
+        });
+        if first.is_none() {
+            first = hub.take_first(app.id).map(|(id, text)| First { letter: Letter { id, text, written: None, pressed: false }, asked: None });
+        }
+        if windows.is_empty() && let Some(first) = first.take() {
+            hub.result("nueva", &first.letter.id, "refused", &format!("abre antes la ventana de {}", app.name));
+        }
+        let mut codex = String::new();
+        // Quieta y tapada puede ponerse a trabajar sola, así que también se le pregunta de vez en cuando
+        let ask = nudged.elapsed() > Duration::from_secs(10);
+        let total = windows.len();
+        for (n, window) in windows.into_iter().enumerate() {
+            let starting = n == 0 && first.is_some();
+            let talks = talks.entry(window).or_default();
+            // Las sesiones de este ordenador ya se siguen con el plugin
+            let title = eyes.title(window);
+            let name = subject(&title, app.name);
+            let known = !starting && !name.is_empty() && hub.has_another(app.id, name, |id| talks.iter().any(|t| t.id == id));
+            // Tapada o minimizada no cuenta lo que cambia si no se le pide algo
+            let hidden = !known && eyes.is_hidden(window);
+            if hidden && (ask || starting || talks.iter().any(Talk::is_moving)) {
+                nudged = Instant::now();
+                eyes.nudge(window);
+                thread::sleep(Duration::from_millis(120));
+            }
+            let reading = Instant::now();
+            let view = if known && measured.is_some_and(|at| at.elapsed() < USAGE) {
+                View::Talks(vec![])
+            } else if let Some(tree) = eyes.read(window) {
+                measured = Some(Instant::now());
+                let limits: Vec<Value> = (app.usage)(&tree).into_iter().map(|(kind, percent)| json!({ "kind": kind, "percentUsed": percent })).collect();
+                if !limits.is_empty() {
+                    hub.set_usage(app.id, limits.into(), now());
+                }
+                let view = if known { View::Talks(vec![]) } else { (app.view)(&tree) };
+                // Con ese archivo puesto se guarda siempre, para arreglar algo que no se entienda bien
+                if view == View::Other || dir().join("mirar.txt").exists() {
+                    let what = match &view {
+                        _ if known => "una sesión de este ordenador".to_owned(),
+                        View::Talks(pages) => format!("conversaciones: {}", pages.len()),
+                        View::Codex(_) => "Codex".to_owned(),
+                        View::Blank(_) => "sin empezar".to_owned(),
+                        View::Other => "no la entiende".to_owned(),
+                        View::Dark => "vacía".to_owned(),
+                    };
+                    shape::keep(&tree, app.id, &format!("ventana {} de {total}, {} ms, {what}", n + 1, reading.elapsed().as_millis()));
+                }
+                if starting && let Some(outcome) = first.as_mut().and_then(|first| first.go(app, &mut eyes, window, &tree, &view)) {
+                    let First { letter, .. } = first.take().expect("es el que ha acabado");
+                    match outcome {
+                        Ok(()) => hub.result("nueva", &letter.id, "delivered", ""),
+                        Err(reason) => {
+                            note(&format!("No se ha podido empezar una conversación en {}: {reason}", app.name));
+                            hub.result("nueva", &letter.id, "refused", &reason);
+                        }
+                    }
+                }
+                view
+            } else {
+                seen = "no se deja leer";
+                continue;
+            };
+            let pages = match view {
+                View::Dark => {
+                    seen = "sin enseñar nada todavía";
+                    continue;
+                }
+                View::Talks(pages) => {
+                    seen = "con una conversación";
+                    pages
+                }
+                View::Codex(title) => {
+                    codex = title;
+                    seen = "con una conversación de Codex";
+                    vec![]
+                }
+                View::Blank(_) => {
+                    seen = "con una conversación sin empezar";
+                    vec![]
+                }
+                View::Other => {
+                    seen = "con otra cosa";
+                    vec![]
+                }
+            };
+            let last = pages.len();
+            let mut now_open = Vec::new();
+            for (n, page) in pages.into_iter().enumerate() {
+                let same = talks.iter().position(|talk| talk.is_same(&page));
+                if hub.has_another(app.id, &page.title, |id| same.is_some_and(|n| talks[n].id == id)) {
+                    seen = "con una conversación que ya se sigue de otra forma";
+                    continue;
+                }
+                let mut talk = same.map_or_else(|| Talk::new(app, &page), |n| talks.remove(n));
+                let had = letters(&talk.page);
+                talk.see(page, now());
+                if hidden && !proven && talk.busy() && letters(&talk.page) > had.max(1) {
+                    proven = true;
+                    note(&format!("Ventana de {}: también cuenta lo que dice cuando no se ve", app.name));
+                }
+                talk.post(hub, &mut eyes, window);
+                // El chat de un proyecto, al lado de un hilo, solo sale si se mueve
+                talk.shown |= n + 1 == last || talk.count > 0;
+                if talk.shown {
+                    talk.tell(hub);
+                }
+                now_open.push(talk);
+            }
+            talks.iter_mut().for_each(|talk| talk.leave(hub));
+            *talks = now_open;
+        }
+        if app.live {
+            hub.look_at(codex);
+        }
+        hub.set_writing(app.id, first.is_some() || talks.values().flatten().any(|talk| !talk.letters.is_empty()));
+        if seen != before && !seen.is_empty() {
+            note(&format!("Ventana de {}: {seen}", app.name));
+            before = seen;
+        }
+        let moving = talks.values().flatten().any(Talk::is_moving);
+        let pause = Duration::from_millis(if first.is_some() || talks.values().flatten().any(|t| !t.letters.is_empty()) { 400 } else { app.pace[usize::from(!moving)] });
+        // Leerla la hace trabajar: como mucho, una décima parte del tiempo. Un mensaje tuyo no espera.
+        let (since, pause) = (Instant::now(), pause.max(start.elapsed() * 9));
+        while since.elapsed() < pause && !hub.has_mail(app.id) {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Lo que enseña una ventana, según su título: de «Receta de pan — Claude», «Receta de pan». El signo
+/// de en medio no es siempre el mismo.
+fn subject<'a>(title: &'a str, app: &str) -> &'a str {
+    let rest = title.strip_suffix(app).unwrap_or_default().trim_end();
+    let name = rest.trim_end_matches(|c: char| c.is_whitespace() || "—–-·|".contains(c));
+    if name.len() == rest.len() { "" } else { name }
+}
+
+/// Un mensaje tuyo camino de su cuadro de escribir
+struct Letter {
+    id: String,
+    text: String,
+    /// Cuándo se escribió en el cuadro, y cómo estaba entonces la conversación
+    written: Option<(Instant, Page)>,
+    pressed: bool,
+}
+
+/// El primer mensaje de una conversación nueva
+struct First {
+    letter: Letter,
+    /// Cuándo se ha pulsado el botón de empezar una
+    asked: Option<Instant>,
+}
+
+impl First {
+    /// Da un paso, y cuando acaba dice cómo
+    fn go(&mut self, app: &App, eyes: &mut Eyes, window: isize, tree: &Node, view: &View) -> Option<Result<(), String>> {
+        let (letter, name) = (&mut self.letter, app.name);
+        let blank = if let View::Blank(page) = view { Some(page) } else { None };
+        let is_it = |text: &str| text.split_whitespace().eq(letter.text.split_whitespace());
+        let outcome = match (&letter.written, blank) {
+            (None, Some(page)) if !page.draft.is_empty() => Err(format!("tienes algo a medio escribir en {name}")),
+            (None, Some(page)) => match eyes.write(window, 0, &letter.text) {
+                Ok(()) => {
+                    letter.written = Some((Instant::now(), page.clone()));
+                    return None;
+                }
+                Err(reason) => Err(reason),
+            },
+            (None, None) if matches!(view, View::Codex(_)) => Err("ChatGPT está en modo Codex. Pásalo a ChatGPT para abrir un chat normal".into()),
+            (None, None) if self.asked.is_none() => match (app.fresh)(tree).ok_or_else(|| format!("no encuentro el botón de empezar una en {name}")).and_then(|spot| eyes.press(window, &spot)) {
+                Ok(()) => {
+                    self.asked = Some(Instant::now());
+                    return None;
+                }
+                Err(reason) => Err(reason),
+            },
+            (None, None) if self.asked.is_some_and(|at| at.elapsed() < PATIENCE) => return None,
+            (Some(_), _) if letter.pressed && blank.is_none_or(|page| page.draft.is_empty()) => Ok(()),
+            (Some((_, before)), Some(page)) if !letter.pressed && is_it(&page.draft) && app.send(page, before).is_some() => match eyes.press(window, app.send(page, before).expect("lo acaba de encontrar")) {
+                Ok(()) => {
+                    letter.pressed = true;
+                    return None;
+                }
+                Err(reason) => Err(reason),
+            },
+            (Some((since, _)), _) if since.elapsed() < PATIENCE => return None,
+            _ => Err(format!("{name} no lo ha cogido. Empiézala allí")),
+        };
+        if outcome.is_err() && letter.written.is_some() && blank.is_some_and(|page| is_it(&page.draft)) {
+            let _ = eyes.write(window, 0, "");
+        }
+        Some(outcome)
+    }
+}
+
+/// La conversación que enseña una ventana
+struct Talk {
+    app: &'static App,
+    id: String,
+    /// Sale en la tarjeta
+    shown: bool,
+    page: Page,
+    turn: Option<Turn>,
+    /// Lo que ha ido haciendo en este turno, si la ventana lo dice
+    steps: Vec<Step>,
+    /// Turnos vistos, para nombrarlos
+    count: usize,
+    /// Los tokens de los turnos anteriores, a ojo
+    tokens: usize,
+    letters: VecDeque<Letter>,
+    /// Lo que ya sabe la tarjeta
+    told: Map<String, Value>,
+    said: (String, String),
+}
+
+struct Step {
+    text: String,
+    at: i64,
+    end: i64,
+}
+
+struct Turn {
+    id: String,
+    at: i64,
+    end: i64,
+    /// Ya no parecía que trabajara la última vez que se miró
+    quiet: bool,
+    /// Cuándo ha empezado a escribir
+    wrote: i64,
+}
+
+impl Talk {
+    fn new(app: &'static App, page: &Page) -> Self {
+        // Lo que ya estaba escrito no es una novedad: el primer turno será el que empiece ahora
+        let page = Page { title: page.title.clone(), chat: page.chat, mine: page.mine.clone(), ..Page::default() };
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        Self { app, id: format!("ventana-{:x}{}", now(), COUNT.fetch_add(1, Ordering::Relaxed)), shown: false, page, turn: None, steps: Vec::new(), count: 0, tokens: 0, letters: VecDeque::new(), told: Map::new(), said: Default::default() }
+    }
+
+    /// Al empezar, ChatGPT tarda un poco en ponerle título
+    fn is_same(&self, page: &Page) -> bool {
+        self.page.title == page.title || (page.mine.len() <= 2 && !page.mine.is_empty() && self.page.mine.first() == page.mine.first())
+    }
+
+    /// Como el chat de ChatGPT: lo que dice va creciendo y mientras tanto no admite otro mensaje
+    fn live(&self) -> bool {
+        self.app.live || self.page.chat
+    }
+
+    fn busy(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| t.end == 0)
+    }
+
+    /// Hay que estar pendiente de ella
+    fn is_moving(&self) -> bool {
+        self.busy() || !self.letters.is_empty()
+    }
+
+    fn see(&mut self, mut page: Page, now: i64) {
+        let live = self.app.live || page.chat;
+        let asked = live && page.mine != self.page.mine && page.mine.len() >= self.page.mine.len();
+        if !self.busy() && (page.busy || asked) {
+            self.count += 1;
+            self.steps.clear();
+            self.turn = Some(Turn { id: format!("{}-{}", self.id, self.count), at: now, end: 0, quiet: false, wrote: 0 });
+        }
+        if let Some(turn) = self.turn.as_mut().filter(|t| t.end == 0) {
+            let words = !page.said.is_empty();
+            if words && turn.wrote == 0 {
+                turn.wrote = now;
+            }
+            // Con algo a medio escribir, en Claude no se ve si trabaja: el botón de parar es el de enviar
+            let busy = page.busy || (!live && !page.draft.is_empty());
+            let sure = live || turn.quiet;
+            turn.quiet = !busy;
+            // Entre que le escribes y se pone, un momento parece que no hace nada
+            if !busy && sure && (words || now - turn.at > 10_000) {
+                turn.end = now;
+                self.tokens += letters(&page) / LETTERS;
+            }
+        }
+        // Una palabra suelta, como «Thinking…», es que está pensando
+        let doing = page.doing.contains(char::is_whitespace).then_some(&*page.doing).filter(|_| self.busy());
+        if self.steps.last().filter(|step| step.end == 0).map(|step| &*step.text) != doing {
+            if let Some(step) = self.steps.last_mut().filter(|step| step.end == 0) {
+                step.end = now;
+            }
+            self.steps.extend(doing.map(|text| Step { text: text.to_owned(), at: now, end: 0 }));
+        }
+        // Puede quedar más arriba de lo que se ve
+        page.plan = page.plan.or_else(|| self.page.plan.take());
+        self.page = page;
+    }
+
+    /// Lo escribe en su cuadro y pulsa el botón, y cuenta si ha llegado
+    fn post(&mut self, hub: &Hub, eyes: &mut Eyes, window: isize) {
+        for message in hub.take(&self.id) {
+            let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
+            hub.result(&self.id, &text("id"), "queued", "");
+            self.letters.push_back(Letter { id: text("id"), text: text("text"), written: None, pressed: false });
+        }
+        let (busy, live, page, name) = (self.busy(), self.live(), &self.page, self.app.name);
+        let Some(letter) = self.letters.front_mut() else { return };
+        let is_it = |text: &str| text.split_whitespace().eq(letter.text.split_whitespace());
+        let outcome = match &letter.written {
+            None if busy && live => return,
+            None if !page.draft.is_empty() => Err(format!("Tienes algo a medio escribir en {name}. Mándalo o bórralo, y vuelve a intentarlo")),
+            None => match eyes.write(window, page.composer, &letter.text) {
+                Ok(()) => return letter.written = Some((Instant::now(), page.clone())),
+                Err(reason) => Err(reason),
+            },
+            // Se ha vaciado el cuadro y hay algo nuevo. No hace falta que sea igual: puede salir recortado.
+            Some((_, before)) if letter.pressed && page.draft.is_empty() && (page.mine != before.mine || (page.busy && !before.busy)) => Ok(()),
+            // Con el cuadro vacío, el mismo botón sirve para hablar: hay que esperar a que sea el de enviar
+            Some((_, before)) if !letter.pressed && is_it(&page.draft) && self.app.send(page, before).is_some() => match eyes.press(window, self.app.send(page, before).expect("lo acaba de encontrar")) {
+                Ok(()) => return letter.pressed = true,
+                Err(reason) => Err(reason),
+            },
+            Some((since, _)) if since.elapsed() < PATIENCE => return,
+            Some(_) => Err(format!("{name} no lo ha cogido. Escríbeselo allí")),
+        };
+        // Que no se quede ahí a medias
+        if outcome.is_err() && letter.written.is_some() && is_it(&page.draft) {
+            let _ = eyes.write(window, page.composer, "");
+        }
+        let letter = self.letters.pop_front().expect("es la que se estaba mirando");
+        match outcome {
+            Ok(()) => hub.result(&self.id, &letter.id, "delivered", ""),
+            Err(reason) => {
+                note(&format!("Un mensaje no ha llegado a la ventana de {name}: {reason}"));
+                hub.result(&self.id, &letter.id, "refused", &reason);
+            }
+        }
+    }
+
+    fn state(&self) -> Map<String, Value> {
+        let (busy, letters) = (self.busy(), letters(&self.page));
+        let turn = self.turn.as_ref();
+        let wrote = turn.map_or(0, |t| t.wrote);
+        let live = self.live();
+        let phase = if !busy || (!live && self.steps.last().is_some_and(|step| step.end == 0)) { "" } else if !live { "think" } else if wrote == 0 { "think" } else { "write" };
+        let mut spent = Map::new();
+        if let Some(t) = turn {
+            let end = |x: i64| if x == 0 { t.end } else { x };
+            if t.wrote > 0 || t.end > 0 {
+                spent.insert("think".into(), (end(t.wrote) - t.at).into());
+            }
+            if t.wrote > 0 && t.end > 0 {
+                spent.insert("write".into(), (t.end - t.wrote).into());
+            }
+        }
+        let since = turn.map_or(0, |t| if t.end > 0 { t.end } else { t.at.max(t.wrote) });
+        let pen = json!({ "id": self.id, "chars": letters, "think": 0, "since": if wrote == 0 { since } else { 0 } });
+        let tasks: Vec<Value> = self.page.plan.iter().flat_map(|(tasks, _)| tasks).enumerate().map(|(n, t)| json!({ "id": (n + 1).to_string(), "subject": t.text, "active": "", "status": t.status })).collect();
+        let turn_id = turn.map_or("", |t| &t.id);
+        let from = self.steps.len().saturating_sub(8);
+        let steps: Vec<Value> = self.steps.iter().enumerate().skip(from).map(|(n, step)| json!({ "id": format!("{turn_id}-{n}"), "name": "Paso", "input": { "description": step.text }, "turn": turn_id, "at": step.at, "end": step.end, "status": if step.end > 0 { "ok" } else { "running" } })).collect();
+        let state = json!({
+            "app": self.app.id,
+            "project": self.page.project,
+            "name": self.page.title,
+            "title": self.page.title,
+            "model": self.page.model,
+            "status": if busy { "busy" } else { "idle" },
+            "waitingFor": "",
+            "turn": turn.map(|t| json!({ "id": t.id, "at": t.at, "end": t.end, "reason": if t.end > 0 { "answer" } else { "" } })),
+            "pace": { "tokens": if live { self.tokens } else { 0 }, "phase": phase, "at": since, "spent": spent, "steps": [] },
+            "pens": if busy && live { vec![pen] } else { vec![] },
+            "tools": steps,
+            "agents": [],
+            "tasks": tasks,
+            "more": self.page.plan.as_ref().map_or(0, |(_, more)| *more),
+            "images": [],
+            "limits": [],
+            "final": turn.filter(|t| t.end > 0 && !self.page.said.is_empty()).map(|t| json!({ "text": self.page.said.join("\n\n"), "at": t.end })),
+        });
+        let Value::Object(state) = state else { unreachable!() };
+        state
+    }
+
+    /// Le cuenta a la tarjeta lo que ha cambiado
+    fn tell(&mut self, hub: &Hub) {
+        let news: Map<String, Value> = self.state().into_iter().filter(|(key, value)| self.told.get(key) != Some(value)).collect();
+        let text = self.page.said.join("\n\n");
+        let part = self.turn.as_ref().filter(|t| self.said.0 != t.id || self.said.1 != text).map(|t| {
+            // Casi siempre solo crece por el final; si no, se manda entero
+            let at = if self.said.0 == t.id && text.starts_with(&self.said.1) { self.said.1.len() } else { 0 };
+            let from = text.len() - self.page.said.last().map_or(0, String::len);
+            TextPart { turn: t.id.clone(), from: text[..from].encode_utf16().count(), at: text[..at].encode_utf16().count(), add: text[at..].to_owned() }
+        });
+        let turn = part.as_ref().map(|p| p.turn.clone());
+        // Aunque no haya nada nuevo: si no, la tarjeta la daría por cerrada
+        if hub.update(&self.id, news.clone(), part) {
+            // Lo necesita entero
+            self.told.clear();
+            self.said = Default::default();
+            return;
+        }
+        self.told.extend(news);
+        if let Some(turn) = turn {
+            self.said = (turn, text);
+        }
+    }
+
+    fn leave(&mut self, hub: &Hub) {
+        for letter in self.letters.drain(..) {
+            hub.result(&self.id, &letter.id, "refused", &format!("ya no está abierta esa conversación en {}", self.app.name));
+        }
+        // No se puede volver a ella desde aquí
+        hub.bye(&self.id);
+        hub.forget(&self.id);
+    }
+}
+
+impl App {
+    /// El botón de enviar: el que ha aparecido al escribir
+    fn send<'a>(&self, page: &'a Page, before: &Page) -> Option<&'a Spot> {
+        let new = page.buttons.iter().find(|b| !before.buttons.iter().any(|old| old.name == b.name))?;
+        // En Claude hay más botones alrededor
+        (self.live || SEND.iter().any(|word| new.name.to_lowercase().contains(word))).then_some(new)
+    }
+}
+
+/// Cómo puede llamarse, en el idioma de cada uno
+const SEND: &[&str] = &["send", "enviar", "envoyer", "senden", "invia", "envia", "送信", "发送", "發送", "보내기", "отправить", "verzenden", "wyślij"];
+
+fn letters(page: &Page) -> usize {
+    page.said.iter().map(|text| text.chars().count()).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(title: &str, mine: &[&str], said: &[&str], busy: bool) -> Page {
+        let all = |texts: &[&str]| texts.iter().map(|t| (*t).to_owned()).collect();
+        Page { title: title.into(), busy, mine: all(mine), said: all(said), ..Page::default() }
+    }
+
+    #[test]
+    fn de_lo_que_se_ve_a_los_turnos() {
+        // La que ya estaba acabada no se anuncia como si acabara ahora
+        let old = page("Un faro", &["hola"], &["¡Hola!"], false);
+        let mut talk = Talk::new(&CHATGPT, &old);
+        talk.see(old, 1000);
+        assert_eq!((talk.state()["status"].clone(), talk.state()["turn"].clone()), (json!("idle"), Value::Null));
+
+        // Le escribes, y tarda un momento en ponerse
+        talk.see(page("Un faro", &["hola", "un cuento"], &[], false), 2000);
+        assert_eq!((talk.state()["status"].clone(), talk.state()["pace"]["phase"].clone()), (json!("busy"), json!("think")));
+        talk.see(page("Un faro", &["hola", "un cuento"], &["Había"], true), 3000);
+        assert_eq!(talk.state()["pace"]["phase"], "write");
+        talk.see(page("Un faro", &["hola", "un cuento"], &["Había una vez"], false), 5000);
+        let state = talk.state();
+        assert_eq!((&state["status"], &state["final"]), (&json!("idle"), &json!({ "text": "Había una vez", "at": 5000 })));
+        assert_eq!((&state["turn"]["at"], &state["turn"]["end"], &state["turn"]["reason"]), (&json!(2000), &json!(5000), &json!("answer")));
+        assert_eq!((&state["pace"]["spent"], &state["pace"]["tokens"]), (&json!({ "think": 1000, "write": 2000 }), &json!(3)));
+
+        // Pedirle que lo repita también es un turno
+        talk.see(page("Un faro", &["hola", "un cuento"], &["Érase"], true), 6000);
+        assert_eq!((talk.count, talk.busy()), (2, true));
+    }
+
+    #[test]
+    fn el_chat_normal_de_claude() {
+        let chat = |mine: &[&str], said: &[&str], busy| Page { chat: true, ..page("Pan", mine, said, busy) };
+        let old = chat(&["hola"], &["¡Hola!"], false);
+        let mut talk = Talk::new(&CLAUDE, &old);
+        talk.see(old, 1000);
+        assert_eq!(talk.state()["turn"], Value::Null);
+        // Una respuesta tan corta que no se la ha visto trabajando también cuenta
+        talk.see(chat(&["hola", "gracias"], &[], false), 2000);
+        talk.see(chat(&["hola", "gracias"], &["De nada."], false), 4000);
+        assert_eq!(talk.state()["final"], json!({ "text": "De nada.", "at": 4000 }));
+    }
+
+    #[test]
+    fn que_conversacion_dice_el_titulo_de_la_ventana() {
+        let of = |title| subject(title, "Claude");
+        assert_eq!((of("Receta de pan — Claude"), of("steerbar · Claude"), of("a - b - Claude")), ("Receta de pan", "steerbar", "a - b"));
+        assert_eq!((of("Claude"), of("Hablar con Claude"), of("Hablar con Claude — Claude"), of("")), ("", "", "Hablar con Claude", ""));
+    }
+
+    #[test]
+    fn cuando_es_otra_conversacion() {
+        let talk = Talk::new(&CHATGPT, &page("Nuevo chat", &["un cuento"], &[], true));
+        assert!(talk.is_same(&page("El faro", &["un cuento"], &["Había"], true)), "le acaba de poner título");
+        assert!(!talk.is_same(&page("Recetas", &["pan"], &["Harina"], false)));
+        let long = Talk::new(&CHATGPT, &page("El faro", &["un cuento", "otro", "y otro"], &[], false));
+        assert!(long.is_same(&page("El faro", &["otro", "y otro", "más"], &[], false)), "las antiguas pueden no estar cargadas");
+    }
+}

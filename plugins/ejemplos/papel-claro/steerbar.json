@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "id": "papel-claro",
+  "name": "Papel claro",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Una tarjeta clara, de papel, para quien trabaja con la luz encendida.",
+  "skins": ["papel.json"]
+}

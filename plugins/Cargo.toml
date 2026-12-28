@@ -1,0 +1,12 @@
+# Los plugins que vienen con Steerbar y que son un programa. Van aparte de la app: se compilan, se
+# prueban y se publican sin tocarla.
+[workspace]
+members = ["kit/rust", "hermes", "pi"]
+resolver = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+strip = true

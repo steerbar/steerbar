@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "id": "diario",
+  "name": "Diario",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Apunta en un archivo por día lo que terminan tus agentes: a qué hora, cuánto han tardado y qué te han contestado.",
+  "run": ["py", "-3", "diario.py"],
+  "listens": true
+}

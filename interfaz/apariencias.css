@@ -1,0 +1,118 @@
+/* El color de cada agente. Lo pone agentes.js en `--own`: en su botón, en la tarjeta mientras lo
+   miras y en la isla de al lado, que puede enseñar la respuesta de otro. */
+.stage,.detail,.apps>button{--coral:var(--own,#ffad83)}
+
+/* El botón bajo el puntero anticipa su color sin cambiar el anillo ni la cara. */
+.rail button:not(#face):is(.on,:hover,:focus-visible){color:var(--coral)}
+#context-menu button:is(.on,:hover,:focus-visible) svg{color:var(--coral)}
+
+/* El color nace junto al estado. Se pinta detrás del texto y desaparece
+   al pasar la onda. Solo existe durante una transición real. */
+.state-bloom{position:absolute;inset:2px;overflow:hidden;border-radius:22px 26px 26px;z-index:-1;pointer-events:none;--crest:#98afff}
+.state-bloom[data-tone=go]{--crest:#83dfdd}
+.state-bloom[data-tone=talk]{--crest:#efa6ff}
+.state-bloom[data-tone=ask]{--crest:#c9a6ff}
+.state-bloom[data-tone=wait]{--crest:#ffd166}
+.state-bloom[data-tone=done]{--crest:#a4ff70}
+.state-bloom[data-tone=bad]{--crest:#ff7979}
+.state-bloom i{display:block;position:absolute;inset:0 -12px;
+  background:
+    radial-gradient(ellipse 56% 13% at 54% 37%,color-mix(in srgb,var(--crest) 26%,transparent),transparent 91%),
+    radial-gradient(ellipse 40% 29% at 13% 54%,#ed6ca36b,transparent 95%),
+    radial-gradient(ellipse 37% 28% at 48% 47%,#ad73f66f,transparent 96%),
+    radial-gradient(ellipse 33% 29% at 81% 57%,#ffab865e,transparent 94%),
+    radial-gradient(ellipse 36% 24% at 95% 37%,#63e1fc88,transparent 95%),
+    linear-gradient(180deg,transparent 18%,#ab8ae619 36%,#8262bc32 51%,#e37da421 61%,transparent 84%)}
+.state-bloom~:is(.head,.block,#tasks,.foot){--dim:#ded9e4;--soft:#f4eef8;text-shadow:0 1px 3px #000b}
+.state-bloom~.foot .phrase span::after{opacity:0;transition:none}
+/* El contorno de la barra se despliega desde la cara incluso al invertirla.
+   El destino de cada clic conserva su caja durante todo el desplazamiento. */
+.arriba .rail::after{top:auto;height:100%}
+.rail::after{pointer-events:none}
+.rail .fold-out{position:absolute;left:calc(50% - 9px);width:18px;height:18px;pointer-events:none;color:var(--soft)}
+.rail .apps>.on{background:transparent;isolation:isolate}
+.rail .apps>.on::before{content:'';position:absolute;inset:1px 0;z-index:-1;border-radius:13px;
+  background:color-mix(in srgb,var(--coral) 18%,#151515);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--coral) 18%,transparent);pointer-events:none}
+.rail .apps>button:active{color:var(--bright)}
+.rail button:focus-visible{outline:2px solid var(--coral);outline-offset:-2px}
+@media (prefers-reduced-motion:no-preference){
+  .rail .apps>button{transition:background-color .14s}
+  .rail .apps>.on:hover::before{background:color-mix(in srgb,var(--coral) 28%,#151515)}
+}
+
+/* El icono que trae un plugin. Si está dibujado con `currentColor` se pinta del color que toque,
+   como los de siempre; si no, sale con los suyos. */
+.glyph{background:currentColor;mask:var(--icon) center/contain no-repeat}
+.glyph.own{background:var(--icon) center/contain no-repeat;mask:none}
+
+/* Medidas, opciones y preferencias de sesión. */
+#approvals{display:flex;align-items:center;justify-content:center;gap:3px;flex:none;width:46px;height:36px;border-radius:14px 14px 0 0;background:#302819;color:var(--high);font-size:13px;font-weight:600}
+#approvals svg{width:16px;height:16px}
+#approvals:hover{background:#463921}
+#approvals.on{height:40px;background:var(--ink);box-shadow:inset 0 2px var(--high)}
+.request-nav{display:flex;gap:5px;flex-wrap:wrap;margin:2px 0 10px}
+.request-nav button{background:var(--raise);min-width:32px;height:32px;border-radius:10px;text-align:center}
+.request-nav button[aria-pressed=true]{color:var(--ink);background:var(--high)}
+.request-source{color:var(--coral);font-size:13px;overflow-wrap:anywhere;margin:3px 0 10px}
+.request-source~div{overflow-wrap:anywhere}
+.request-source~div .cmd{max-height:180px}
+.stage .tabs{max-width:calc(var(--card) - 30px)}
+.stage.compact .task{font-size:14px;gap:7px}
+.stage.compact .task .note{font-size:12px}
+.stage.compact #tasks{gap:5px}
+.stage.compact .tabs .look{padding-left:8px}
+.stage.compact .chat{padding-left:9px}
+.stage.compact .rail{gap:3px}
+.stage.compact .lower>button{width:37px}
+.stage.wide-card .detail .words{font-size:16px}
+.stage.wide-card .task.now .text{-webkit-line-clamp:3}
+.stage.wide-card .tab.on{max-width:calc(var(--wide) + 32px)}
+.stage.wide-card .project{font-size:17px}
+.stage .core .paper i:last-child{box-shadow:0 10px 24px -11px #000b}
+.stage .rail::after{filter:drop-shadow(0 5px 8px #0005)}
+.stage .lower,.stage .detail{filter:drop-shadow(0 3px 4px #0002)}
+.stage .result-actions{flex-wrap:wrap}
+.stage .result-actions button{padding-inline:10px}
+.session-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:7px 0 11px}
+.session-tools .link{padding:5px 7px;font-size:13px;border-radius:var(--action,9px);overflow-wrap:anywhere}
+.session-tools .link:is(:hover,[aria-pressed=true]),.pref-row[aria-pressed=true]{background:var(--select,#383838);color:var(--primary,#fff)}
+.pref-row{display:flex;align-items:center;gap:9px;padding:9px 10px;margin-bottom:5px;width:100%;border-radius:var(--control,10px);font-size:14px;background:var(--raise)}
+.pref-row:before{content:'';flex:none;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 1px var(--dim)}
+.pref-row[aria-pressed=true]:before{background:var(--coral);box-shadow:none}
+.pref-row:hover{filter:brightness(1.25)}
+.alias{display:block;width:100%;margin:12px 0 2px;padding:10px;border-radius:var(--control,10px);background:var(--raise);color:var(--text);border:1px solid var(--key);font:inherit;user-select:text}
+.alias:focus-visible{outline:1px solid var(--coral)}
+.crop-preview{display:block;max-width:100%;margin:4px auto;border-radius:var(--control,10px)}
+.stage.ready.closed,.stage.ready.closed .rail{width:104px}
+.stage.ready.closed .rail{display:flex;flex-direction:row;align-items:center}
+.stage.ready .rail button{width:44px}
+.stage.ready.closed .rail #quick{display:grid;background:var(--raise);color:var(--coral)}
+.stage.ready.closed .rail #face svg{width:31px;height:31px}
+.shell .stage.ready.closed{left:calc(var(--inset) + max(0px,var(--pin,0px) - 48px))}
+.stage.ready .rail .apps,.stage.ready .rail .context{display:none}
+
+/* Una sola animación al entrar. La cara, el encuadre y cada trazo vuelven al reposo al salir. */
+@media (prefers-reduced-motion:no-preference){
+  .rail button:not(#face):hover svg,.stage .tab:hover .look svg{transform:none}
+  #dictate:is(:hover,:focus-visible) .capsule{animation:capsule .56s ease-in-out}
+  #dictate:is(:hover,:focus-visible) .waves{animation:waves .62s ease-out}
+  #shots:is(:hover,:focus-visible) .frame{animation:focus-frame .54s ease-in-out}
+  #shots:is(:hover,:focus-visible) .sun{animation:pan-sun .6s ease-out}
+  #usage:is(:hover,:focus-visible) .track-ring{animation:trace-ring .58s ease-in-out}
+  :is(#quick,#add):is(:hover,:focus-visible) .plus-y{animation:cross-y .58s ease-in-out}
+  :is(#quick,#add):is(:hover,:focus-visible) .plus-x{animation:cross-x .58s ease-in-out}
+  .apps>button:hover svg{animation:draw-provider .62s ease-out}
+  .apps>button:hover .glyph{animation:glyph-in .5s ease-out}
+  @keyframes capsule{40%{transform:translateY(-2px)}70%{transform:translateY(1px)}}
+  @keyframes waves{0%{stroke-dasharray:0 40;opacity:.3}100%{stroke-dasharray:40 40;opacity:1}}
+  @keyframes focus-frame{50%{rx:6px;ry:6px;stroke-dasharray:7 2}}
+  @keyframes pan-sun{45%{transform:translate(6px,-1px)}}
+  @keyframes trace-ring{0%{stroke-dasharray:0 60}100%{stroke-dasharray:60 60}}
+  @keyframes cross-y{40%{d:path('M5 8L19 8')}}
+  @keyframes cross-x{40%{d:path('M5 16L19 16')}}
+  @keyframes draw-provider{0%{stroke-dasharray:0 200}100%{stroke-dasharray:200 200}}
+  @keyframes glyph-in{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+}
+@media (prefers-reduced-motion:reduce){
+  .rail button:not(#face):hover svg,.stage .tab:hover .look svg{transform:none;transition:none}
+}

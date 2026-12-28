@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Steerbar</title>
+<link rel="stylesheet" href="tarjeta.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="apariencias.css">
+<link rel="stylesheet" href="skins.css">
+</head>
+<body>
+<svg class="icons" aria-hidden="true">
+  <symbol id="i-claude" viewBox="0 0 24 24"><path d="M12 2.8V12M12 12l5.6-7M12 12l8.6-2.6M12 12l8.4 3.2M12 12l4.6 7.4M12 12l-.8 9.2M12 12l-6.2 6.6M12 12l-9 1.6M12 12L4.2 7.6M12 12L7.8 3.8"/></symbol>
+  <symbol id="i-chatgpt" viewBox="0 0 24 24"><path d="M8.2 13.9L8.2 7.4A3.9 3.9 0 0 1 15.1 4.9M8.45 9.66L14.08 6.41A3.9 3.9 0 0 1 19.7 11.13M12.25 7.76L17.88 11.01A3.9 3.9 0 0 1 16.6 18.23M15.8 10.1L15.8 16.6A3.9 3.9 0 0 1 8.9 19.1M15.55 14.34L9.92 17.59A3.9 3.9 0 0 1 4.3 12.87M11.75 16.24L6.12 12.99A3.9 3.9 0 0 1 7.4 5.77"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5.5 13.5H11L10 21l8.5-11H13z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-page" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 13h6M9.5 17h4"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2 4-4 4.5 4"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M10 14.5h6m-2.4-2.4 2.4 2.4-2.4 2.4"/></symbol>
+  <symbol id="i-plugin" viewBox="0 0 24 24"><path d="M9 6.5V6a2.5 2.5 0 0 1 5 0v.5h3.5a1 1 0 0 1 1 1V11H19a2.5 2.5 0 0 1 0 5h-.5v3.5a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V16H4a2.5 2.5 0 0 0 0-5h-.5V7.5a1 1 0 0 1 1-1Z"/></symbol>
+  <symbol id="i-skin" viewBox="0 0 24 24"><path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.5 0 2-1 1.6-2.1-.6-1.6.3-2.9 2-2.9h2.2a3 3 0 0 0 3-3C20.8 7.400 17 3.200 12 3.200ZM7.400 12.200v.01M9.200 8.200v.01M13.600 7.300v.01M17 10v.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19.5 7"/></symbol>
+</svg>
+
+<main id="window">
+  <div class="stage closed" id="stage">
+    <div class="tabs" id="tabs" data-m>
+      <button type="button" id="approvals" aria-controls="detail" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 20 6v5c0 5-3.1 8.3-8 10.4C7.1 19.3 4 16 4 11V6Z"/><path d="M12 8v4.5M12 16v.2"/></svg><span></span></button>
+      <button type="button" id="others" hidden><svg><use href="#i-down"/></svg><i></i></button>
+      <button type="button" id="add" title="Añadir" aria-label="Añadir"><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
+    </div>
+
+    <section class="core" id="core">
+      <i class="halo"></i>
+      <div class="paper"><i></i><i></i><i></i></div>
+      <header class="head" id="head" data-m><button type="button" class="project" id="project"></button><span class="count" id="count"></span></header>
+      <button type="button" id="pin-position" aria-label="Fijar posición" aria-pressed="false" title="Fijar posición">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v2l-1.6 1.4.8 5L19 14v1H5v-1l2.8-2.6.8-5L7 5Z"/><path d="M12 15v6"/></svg>
+      </button>
+      <div class="block" id="msg" data-m aria-live="polite" hidden></div>
+      <div class="block said" id="said" data-m aria-live="polite" hidden></div>
+      <div class="block" id="shot" data-m hidden></div>
+      <ul id="tasks"></ul>
+      <footer class="foot" id="foot" data-m>
+        <i class="used" id="used"></i>
+        <div class="now-line"><i class="dot"></i><div class="phrase" id="status"></div></div>
+        <div class="facts"><time id="time"></time><span class="spent" id="spent" role="img"><span class="num" aria-hidden="true"></span> % <span class="of" aria-hidden="true"></span></span></div>
+      </footer>
+      <i class="light"></i>
+      <nav class="rail" id="rail" aria-label="Aplicaciones y paneles">
+        <button type="button" id="face" aria-label="Steerbar" aria-controls="apps" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="1" y="1" width="22" height="22" rx="6" fill="white" stroke="none"/>
+            <g fill="#101010" stroke="none" transform="translate(2.4 6) scale(.192)">
+              <rect x="4" y="10" width="34" height="17" rx="8.5"/>
+              <rect x="62" y="10" width="34" height="17" rx="8.5"/>
+              <rect x="46" y="34" width="34" height="17" rx="8.5"/>
+            </g>
+          </svg>
+        </button>
+        <button id="quick" type="button" title="Crear una sesión" aria-label="Crear una sesión" hidden><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
+        <div class="apps" id="apps">
+          <button type="button" id="claude"><svg><use href="#i-claude"/></svg><i></i></button>
+          <button type="button" id="chatgpt"><svg><use href="#i-chatgpt"/></svg><i></i></button>
+        </div>
+        <div class="context" id="context">
+          <button type="button" id="usage" aria-controls="context-menu" aria-expanded="false"><svg viewBox="0 0 24 24"><circle class="track-ring" cx="12" cy="12" r="9"/><circle class="arc" id="arc" cx="12" cy="12" r="9" pathLength="100" transform="rotate(-90 12 12)"/></svg><span class="num" aria-hidden="true"></span></button>
+          <div id="context-menu" role="group" aria-label="Actividad de la sesión" hidden>
+            <button type="button" id="agents"><span class="dots"></span>Subagentes<span class="num" aria-hidden="true"></span></button>
+            <button type="button" id="final"><svg><use href="#i-page"/></svg>Respuesta completa</button>
+          </div>
+        </div>
+        <button type="button" id="hide" title="Ocultar" aria-label="Ocultar"><svg><use href="#i-close"/></svg></button>
+      </nav>
+    </section>
+
+    <div class="lower" id="lower" data-m>
+      <button type="button" id="shots" title="Capturas · Clic derecho para recortar una zona" aria-label="Capturas"><svg viewBox="0 0 24 24"><rect class="frame" x="3" y="5" width="18" height="14" rx="3"/><circle class="sun" cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2 4-4 4.5 4"/></svg><span class="pile"></span><span class="num" aria-hidden="true" hidden></span></button>
+      <button type="button" id="dictate" title="Dictar" aria-label="Dictar"><svg viewBox="0 0 24 24"><rect class="capsule" x="9" y="2" width="6" height="13" rx="3"/><path class="waves" d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg></button>
+      <form class="chat" id="chat"><textarea id="input" rows="1" autocomplete="off" aria-label="Escribe al agente"></textarea><button title="Enviar" aria-label="Enviar"><svg><use href="#i-send"/></svg></button></form>
+    </div>
+
+    <section class="detail" id="detail" data-m hidden>
+      <header><h2 id="heading"></h2><button type="button" id="close" title="Cerrar" aria-label="Cerrar"><svg><use href="#i-close"/></svg></button></header>
+      <div class="scroll" id="scroll"></div>
+    </section>
+
+    <div class="air" id="air" aria-hidden="true"></div>
+  </div>
+</main>
+<div id="demo" hidden></div>
+
+<template id="t-icon"><svg><use href="#i-check"/></svg></template>
+<template id="t-row"><li class="task" data-m><span class="ico"><svg class="spin" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.6" pathLength="100"/></svg><svg viewBox="0 0 20 20"><path class="stroke s-ok" pathLength="100" d="M6.5 10.3l2.5 2.5 4.6-5.2"/><path class="stroke s-bad" pathLength="100" d="M7.3 7.3l5.4 5.4M12.7 7.3l-5.4 5.4"/><path class="stroke s-no" pathLength="100" d="M6.8 10h6.4"/></svg></span><span class="text"></span><span class="note"></span></li></template>
+<template id="t-option"><button type="button" class="option"><i><svg viewBox="0 0 16 16"><path class="stroke s-ok" pathLength="100" d="M3.6 8.6l3 3 5.8-6.6"/></svg></i><b></b></button></template>
+<template id="t-sent"><div class="sent"><div class="bubble"><span></span><svg viewBox="0 0 16 16"><path class="stroke s-ok" pathLength="100" d="M3 8.6l3.2 3.2 6.6-7.4"/></svg></div><p class="hint"></p></div></template>
+<template id="t-done"><div class="finish"><svg class="seal" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><path class="stroke s-ok" pathLength="100" d="M12.6 20.8l5.1 5.1 9.8-11"/><path class="stroke s-bad" pathLength="100" d="M14 14l12 12M26 14L14 26"/></svg><div class="tell"></div></div></template>
+
+<script src="text.js"></script>
+<script src="names.js"></script>
+<script src="pace.js"></script>
+<script src="movimiento.js"></script>
+<script src="cara.js"></script>
+<script src="efectos.js"></script>
+<script src="preferencias.js"></script>
+<script src="agentes.js"></script>
+<script src="apariencia.js"></script>
+<script src="estado.js"></script>
+<script src="conexion.js"></script>
+<script src="avisos.js"></script>
+<script src="mensajes.js"></script>
+<script src="pestanas.js"></script>
+<script src="actividad.js"></script>
+<script src="dibujo.js"></script>
+<script src="paneles.js"></script>
+<script src="empezar.js"></script>
+<script src="ventana.js"></script>
+<script src="hud.js"></script>
+<script src="sitio.js"></script>
+<script src="partida.js"></script>
+<script src="voz.js"></script>
+<script src="plugins.js"></script>
+<script src="demo-datos.js"></script>
+<script src="demo.js"></script>
+</body>
+</html>

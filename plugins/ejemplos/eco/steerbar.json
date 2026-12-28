@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "id": "eco",
+  "name": "Eco",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Un agente de mentira que te devuelve lo que le escribes. Sirve de plantilla: copia su carpeta y cambia lo que hace.",
+  "run": ["node", "eco.mjs"],
+  "agent": { "color": "#7fe0c3", "icon": "icono.svg", "can": ["write", "new", "ask"] }
+}

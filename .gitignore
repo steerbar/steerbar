@@ -1,0 +1,15 @@
+target/
+node_modules/
+app/ventana/gen/
+CLAUDE.local.md
+*.key
+*.minisig
+/.claude/worktrees/
+/app/tmp-test/
+/progreso.md.respaldo-*
+/plugins/listos/
+/web/listo/
+/web/.publicada/
+__pycache__/
+/.publico/
+/.publicado/

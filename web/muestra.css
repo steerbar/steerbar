@@ -1,0 +1,9 @@
+/* La tarjeta suelta, para la portada de la web: sin la lista de estados ni el fondo de la muestra */
+body{background:transparent!important}
+#demo{display:none!important}
+body #window{inset:0;width:100%;height:100vh;background:none!important}
+body #window .stage{max-height:calc(100vh - 52px)}
+/* En un móvil, la tarjeta y su barra caben justas: al ancho más pequeño, y pegada a la izquierda */
+@media(max-width:470px){
+  body #window .stage{--card:min(330px,calc(100vw - 62px));margin-left:4px}
+}

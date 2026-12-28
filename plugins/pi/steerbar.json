@@ -1,0 +1,11 @@
+{
+  "api": 1,
+  "id": "pi",
+  "name": "Pi",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Enseña en directo lo que hace Pi en este ordenador. Solo lee sus conversaciones: no escribe en ellas.",
+  "homepage": "https://pi.dev",
+  "run": ["pi"],
+  "agent": { "icon": "icono.svg", "color": "#f1be58" }
+}

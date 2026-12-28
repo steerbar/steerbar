@@ -1,0 +1,9 @@
+[package]
+name = "steerbar-kit"
+description = "Para hacer un plugin de Steerbar en Rust"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23"
+serde_json = { version = "1", features = ["preserve_order"] }

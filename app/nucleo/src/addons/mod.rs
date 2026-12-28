@@ -1,0 +1,299 @@
+//! Los plugins: lo que se le añade a Steerbar sin tocar Steerbar. Cada uno es una carpeta dentro de
+//! `plugins` con su `steerbar.json`, y puede traer un agente nuevo, apariencias o un programa que
+//! escucha lo que hacen los demás.
+//!
+//! Un programa de un plugin hace lo mismo que cualquier otro del ordenador. Por eso uno nuevo sale
+//! apagado, solo lo enciende la persona, y si su carpeta cambia después hay que darlo por bueno otra vez.
+
+mod manifest;
+mod process;
+mod runner;
+mod session;
+mod skin;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::hub::Hub;
+use crate::note;
+use manifest::Manifest;
+use runner::{Health, Run, Spec};
+
+/// Lo que se recuerda de una vez para otra
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    /// Los encendidos, con la huella que tenían al encenderlos. Si está vacía se apunta la que
+    /// tengan al verlos: así los enciende quien los instala.
+    #[serde(default)]
+    on: BTreeMap<String, String>,
+    /// La apariencia puesta, como `plugin/apariencia`
+    #[serde(default)]
+    skin: String,
+}
+
+struct Found {
+    folder: PathBuf,
+    print: String,
+    manifest: Result<Manifest, String>,
+}
+
+#[derive(Default)]
+struct Shelf {
+    /// Por su `id` o, si no se entiende, por el nombre de su carpeta
+    found: BTreeMap<String, Found>,
+    runs: HashMap<String, (String, Run)>,
+    saved: Saved,
+}
+
+pub struct Addons {
+    hub: Arc<Hub>,
+    /// Donde Steerbar guarda lo suyo
+    home: PathBuf,
+    shelf: Mutex<Shelf>,
+    /// Para que dos cambios seguidos no le lleguen a la tarjeta del revés
+    telling: Mutex<()>,
+    me: Weak<Addons>,
+}
+
+#[derive(Deserialize)]
+pub struct Wish {
+    action: String,
+    #[serde(default)]
+    id: String,
+}
+
+impl Addons {
+    pub fn new(hub: Arc<Hub>, home: PathBuf) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self { hub, home, shelf: Mutex::default(), telling: Mutex::default(), me: me.clone() })
+    }
+
+    /// Dónde se ponen los plugins
+    fn folder(&self) -> PathBuf {
+        self.home.join("plugins")
+    }
+
+    fn scan(&self, shelf: &mut Shelf) {
+        shelf.found = found_in(&self.folder());
+    }
+
+    fn keep(&self, shelf: &Shelf) {
+        let draft = self.home.join("plugins.json.tmp");
+        let done = serde_json::to_vec_pretty(&shelf.saved).map_err(std::io::Error::other).and_then(|file| fs::write(&draft, file)).and_then(|()| fs::rename(&draft, self.home.join(FILE)));
+        if done.is_err() {
+            note("No se ha podido guardar qué plugins están encendidos");
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shelf> {
+        self.shelf.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Mira qué plugins hay y abre los que la persona dejó encendidos
+    pub fn start(&self) {
+        let _ = fs::create_dir_all(self.folder());
+        let mut shelf = self.lock();
+        shelf.saved = fs::read(self.home.join(FILE)).ok().and_then(|file| serde_json::from_slice(&file).ok()).unwrap_or_default();
+        self.scan(&mut shelf);
+        let fresh: Vec<(String, String)> = shelf.saved.on.iter().filter(|(_, print)| print.is_empty()).filter_map(|(id, _)| Some((id.clone(), shelf.found.get(id)?.print.clone()))).collect();
+        if !fresh.is_empty() {
+            shelf.saved.on.extend(fresh);
+            self.keep(&shelf);
+        }
+        let ready: Vec<String> = shelf.found.iter().filter(|(id, found)| shelf.saved.on.get(*id) == Some(&found.print)).map(|(id, _)| id.clone()).collect();
+        note(&format!("Plugins: {} en su carpeta, {} encendidos", shelf.found.len(), ready.len()));
+        for id in ready {
+            self.open(&mut shelf, &id);
+        }
+        drop(shelf);
+        self.tell();
+    }
+
+    /// Lo que la persona pide desde la tarjeta
+    pub fn wish(&self, wish: &Wish) -> Result<Value, String> {
+        let id = &*wish.id;
+        match &*wish.action {
+            "list" => self.scan(&mut self.lock()),
+            "folder" => show(&self.folder()),
+            "on" => self.turn_on(id)?,
+            "off" => {
+                let run = {
+                    let mut shelf = self.lock();
+                    shelf.saved.on.remove(id);
+                    self.keep(&shelf);
+                    shelf.runs.remove(id)
+                };
+                if let Some((_, run)) = run {
+                    run.stop();
+                }
+                note(&format!("Plugin {id} apagado"));
+            }
+            "skin" => {
+                let mut shelf = self.lock();
+                self.scan(&mut shelf);
+                if !id.is_empty() && shelf.skin(id).is_none() {
+                    return Err("Esa apariencia ya no está".into());
+                }
+                id.clone_into(&mut shelf.saved.skin);
+                self.keep(&shelf);
+            }
+            other => return Err(format!("No sé hacer «{other}» con un plugin")),
+        }
+        self.tell();
+        Ok(self.state())
+    }
+
+    /// Lo enciende tal como está ahora mismo. Si ya estaba, lo cierra antes y vuelve a empezar.
+    fn turn_on(&self, id: &str) -> Result<(), String> {
+        let before = {
+            let mut shelf = self.lock();
+            self.scan(&mut shelf);
+            let found = shelf.found.get(id).ok_or("Ese plugin ya no está en su carpeta")?;
+            if let Err(why) = &found.manifest {
+                return Err(why.clone());
+            }
+            let print = found.print.clone();
+            shelf.saved.on.insert(id.to_owned(), print);
+            self.keep(&shelf);
+            shelf.runs.remove(id)
+        };
+        // Sin el cerrojo: al cerrarse avisa de cómo está, y para eso lo necesita
+        if let Some((_, run)) = before {
+            run.stop();
+        }
+        self.open(&mut self.lock(), id);
+        note(&format!("Plugin {id} encendido"));
+        Ok(())
+    }
+
+    fn open(&self, shelf: &mut Shelf, id: &str) {
+        let Some(Found { folder, print, manifest: Ok(m) }) = shelf.found.get(id) else { return };
+        if m.run.is_empty() || shelf.runs.contains_key(id) {
+            return;
+        }
+        let spec = Spec {
+            id: id.to_owned(),
+            folder: folder.clone(),
+            data: self.home.join("plugins-datos").join(id),
+            run: m.run.clone(),
+            agent: m.agent.is_some(),
+            can: m.agent.as_ref().map(|a| a.can.clone()).unwrap_or_default(),
+            listens: m.listens,
+        };
+        let me = self.me.clone();
+        let run = Run::start(spec, self.hub.clone(), move || if let Some(me) = me.upgrade() { me.tell() });
+        shelf.runs.insert(id.to_owned(), (print.clone(), run));
+    }
+
+    /// Todo lo que la tarjeta necesita saber de los plugins
+    pub fn state(&self) -> Value {
+        let shelf = self.lock();
+        let agents: Vec<Value> = shelf.found.iter().filter(|(id, _)| shelf.runs.contains_key(*id)).filter_map(|(id, found)| {
+            let m = found.manifest.as_ref().ok()?;
+            let agent = m.agent.as_ref()?;
+            Some(json!({ "id": id, "name": m.name, "color": agent.color, "icon": agent.icon, "can": agent.can, "print": found.print }))
+        }).collect();
+        let all: Vec<Value> = shelf.found.iter().map(|(id, found)| shelf.view(id, found)).collect();
+        json!({ "agents": agents, "all": all, "skin": shelf.skin(&shelf.saved.skin), "chosen": shelf.saved.skin })
+    }
+
+    fn tell(&self) {
+        let _turn = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        let mut news = json!({ "type": "addons" });
+        news["addons"] = self.state();
+        self.hub.teller()(news);
+    }
+
+    /// Una imagen de un plugin, si es de las que él ha declarado
+    pub fn image(&self, id: &str, name: &str) -> Option<(&'static str, Bytes)> {
+        let path = {
+            let shelf = self.lock();
+            let found = shelf.found.get(id)?;
+            let shown = found.manifest.as_ref().ok()?.shows(name);
+            shown.then(|| manifest::inside(&found.folder, name).ok())??
+        };
+        Some((manifest::mime(name)?, fs::read(path).ok()?.into()))
+    }
+}
+
+const FILE: &str = "plugins.json";
+
+/// Los plugins de una carpeta. Lo que está en marcha sigue igual hasta que la persona lo recargue.
+fn found_in(plugins: &Path) -> BTreeMap<String, Found> {
+    let mut all = BTreeMap::new();
+    let mut folders: Vec<PathBuf> = fs::read_dir(plugins).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    folders.sort();
+    for folder in folders {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Una carpeta que empieza por un punto está a medio copiar
+        if name.starts_with('.') {
+            continue;
+        }
+        let read = Manifest::read(&folder).and_then(|m| Ok((m, manifest::print_of(&folder)?)));
+        let (id, print, manifest) = match read {
+            // Con un punto delante no choca con el «id» de otro
+            Ok((m, _)) if all.contains_key(&m.id) => (format!(".{name}"), String::new(), Err(format!("Ya hay otro plugin que se llama «{}»", m.id))),
+            Ok((m, print)) => (m.id.clone(), print, Ok(m)),
+            Err(why) => (format!(".{name}"), String::new(), Err(why)),
+        };
+        all.insert(id, Found { folder, print, manifest });
+    }
+    all
+}
+
+/// Abre una carpeta en el explorador de archivos
+fn show(folder: &Path) {
+    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = std::process::Command::new(program).arg(folder).spawn();
+}
+
+impl Shelf {
+    /// Una apariencia entera, con de quién es para poder pedir sus imágenes
+    fn skin(&self, chosen: &str) -> Option<Value> {
+        let (id, skin) = chosen.split_once('/')?;
+        if id == skin::HOUSE {
+            let mut all = Some(&*skin::LIGHT).filter(|s| s.id == skin)?.full();
+            all["plugin"] = id.into();
+            all["print"] = "".into();
+            return Some(all);
+        }
+        let found = self.found.get(id)?;
+        let mut all = found.manifest.as_ref().ok()?.skins.iter().find(|s| s.id == skin)?.full();
+        all["plugin"] = id.into();
+        // Con otra huella, sus imágenes pueden ser otras
+        all["print"] = found.print.clone().into();
+        Some(all)
+    }
+
+    fn view(&self, id: &str, found: &Found) -> Value {
+        let m = match &found.manifest {
+            Ok(m) => m,
+            Err(why) => return json!({ "id": id, "name": id.trim_start_matches('.'), "state": "wrong", "problem": why, "on": false, "skins": [] }),
+        };
+        let mut view = m.view();
+        let on = self.saved.on.get(id);
+        let run = self.runs.get(id);
+        let (state, problem) = match run.map(|(_, run)| run.health()) {
+            Some(Health::Opening) => ("opening", String::new()),
+            Some(Health::On) => ("on", String::new()),
+            Some(Health::Again(why)) => ("again", why),
+            Some(Health::Broken(why)) => ("broken", why),
+            None => ("off", String::new()),
+        };
+        view["state"] = state.into();
+        view["problem"] = problem.into();
+        view["on"] = on.is_some().into();
+        view["print"] = found.print.clone().into();
+        // Su carpeta ya no es la que la persona dio por buena
+        view["changed"] = (!m.run.is_empty() && on.is_some_and(|print| run.map_or(print, |(print, _)| print) != &found.print)).into();
+        view
+    }
+}
+
+#[cfg(test)]
+mod tests;

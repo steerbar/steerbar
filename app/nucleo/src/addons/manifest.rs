@@ -1,0 +1,303 @@
+//! `steerbar.json`, lo que un plugin dice de sí mismo. Se comprueba entero antes de enseñarlo: lo
+//! ha escrito otra persona, y de aquí salen un programa que abrir y unos textos que leer.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::skin::{self, Skin};
+
+pub const FILE: &str = "steerbar.json";
+/// La versión de lo que se hablan la app y los plugins. Un plugin de una posterior no se abre.
+pub const API: u32 = 1;
+/// Nombres que ya son de alguien o que significan otra cosa dentro de la app
+const TAKEN: &[&str] = &["claude", "chatgpt", "codex", "nueva", "ventana", "steerbar"];
+const MAX_ICON: u64 = 128 * 1024;
+const MAX_FILES: usize = 4000;
+
+#[derive(Clone, Debug, Deserialize)]
+struct Raw {
+    api: u32,
+    id: String,
+    name: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    homepage: String,
+    #[serde(default)]
+    run: Vec<String>,
+    agent: Option<RawAgent>,
+    #[serde(default)]
+    listens: bool,
+    #[serde(default)]
+    skins: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawAgent {
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    can: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub homepage: String,
+    /// El programa y lo que se le pasa. Vacío si el plugin solo trae apariencias.
+    pub run: Vec<String>,
+    pub agent: Option<Agent>,
+    /// Quiere saber lo que hacen los demás agentes
+    pub listens: bool,
+    pub skins: Vec<Skin>,
+}
+
+/// Un agente nuevo en la barra
+#[derive(Clone, Debug)]
+pub struct Agent {
+    pub icon: String,
+    pub color: String,
+    /// `write`, que se le escriba; `new`, que se empiecen conversaciones; `ask`, que pida permisos
+    pub can: Vec<String>,
+}
+
+impl Manifest {
+    pub fn read(folder: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(folder.join(FILE)).map_err(|_| format!("No encuentro su {FILE}"))?;
+        // Windows deja a veces una marca al principio que JSON no admite
+        let raw: Raw = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Su {FILE} tiene un error en la línea {}: {e}", e.line()))?;
+        Self::check(raw, folder)
+    }
+
+    fn check(raw: Raw, folder: &Path) -> Result<Self, String> {
+        if raw.api > API {
+            return Err("Necesita una versión más nueva de Steerbar".into());
+        }
+        if !is_id(&raw.id) {
+            return Err("Su «id» tiene que llevar entre 2 y 32 letras minúsculas, números o guiones, y empezar por una letra".into());
+        }
+        if TAKEN.contains(&&*raw.id) {
+            return Err(format!("«{}» es un nombre reservado: tiene que usar otro «id»", raw.id));
+        }
+        if raw.name.trim().is_empty() {
+            return Err("Le falta el nombre".into());
+        }
+        if (raw.agent.is_some() || raw.listens) && raw.run.first().is_none_or(|program| program.trim().is_empty()) {
+            return Err("Le falta decir qué programa abrir, en «run»".into());
+        }
+        if raw.agent.is_none() && !raw.listens && raw.skins.is_empty() {
+            return Err("No trae nada: ni un agente, ni apariencias, ni escucha a los demás".into());
+        }
+        let runs = raw.agent.is_some() || raw.listens;
+        let agent = raw.agent.map(|a| Agent::check(a, folder)).transpose()?;
+        let skins = raw.skins.iter().map(|file| skin::read(folder, file)).collect::<Result<Vec<_>, _>>()?;
+        let line = |text: &str, max: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect::<String>();
+        Ok(Self {
+            id: raw.id,
+            name: line(&raw.name, 40),
+            version: line(&raw.version, 20),
+            author: line(&raw.author, 60),
+            description: line(&raw.description, 300),
+            homepage: if raw.homepage.starts_with("https://") { line(&raw.homepage, 200) } else { String::new() },
+            run: if runs { raw.run } else { Vec::new() },
+            agent,
+            listens: raw.listens,
+            skins,
+        })
+    }
+
+    /// Los archivos suyos que puede pedir la tarjeta. Ningún otro.
+    pub fn shows(&self, name: &str) -> bool {
+        self.agent.as_ref().is_some_and(|a| !a.icon.is_empty() && a.icon == name) || self.skins.iter().any(|s| s.images().any(|image| image == name))
+    }
+
+    /// Lo que se enseña en el panel de plugins
+    pub fn view(&self) -> Value {
+        json!({
+            "id": self.id, "name": self.name, "version": self.version, "author": self.author, "description": self.description, "homepage": self.homepage,
+            "run": self.run.join(" "), "agent": self.agent.as_ref().map(|a| json!({ "icon": a.icon, "color": a.color })), "listens": self.listens,
+            "can": self.agent.as_ref().map(|a| &a.can), "skins": self.skins.iter().map(Skin::view).collect::<Vec<_>>(),
+        })
+    }
+}
+
+impl Agent {
+    fn check(raw: RawAgent, folder: &Path) -> Result<Self, String> {
+        if !raw.icon.is_empty() {
+            image(folder, &raw.icon, MAX_ICON)?;
+        }
+        if !raw.color.is_empty() && !skin::is_color(&raw.color) {
+            return Err(format!("«{}» no es un color. Se escribe como #c098ff", raw.color));
+        }
+        if !raw.color.is_empty() && !skin::is_visible(&raw.color) {
+            return Err(format!("Su color, {}, no se vería sobre la tarjeta: tiene que ser más claro", raw.color));
+        }
+        if let Some(other) = raw.can.iter().find(|can| !matches!(&***can, "write" | "new" | "ask")) {
+            return Err(format!("No sé qué es «{other}» en «can»: puede ser write, new o ask"));
+        }
+        Ok(Self { icon: raw.icon, color: raw.color, can: raw.can })
+    }
+}
+
+fn is_id(id: &str) -> bool {
+    (2..=32).contains(&id.len()) && id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Un archivo de dentro de su carpeta, dicho con su nombre. Nada de `..` ni rutas de otro sitio.
+pub fn inside(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = Path::new(name);
+    if name.is_empty() || !path.components().all(|part| matches!(part, Component::Normal(_))) {
+        return Err(format!("«{name}» tiene que ser un archivo de su propia carpeta"));
+    }
+    Ok(folder.join(path))
+}
+
+/// De qué tipo es una imagen, por su nombre
+pub fn mime(name: &str) -> Option<&'static str> {
+    Some(match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
+pub fn image(folder: &Path, name: &str, max: u64) -> Result<PathBuf, String> {
+    let path = inside(folder, name)?;
+    if mime(name).is_none() {
+        return Err(format!("«{name}» tiene que ser una imagen svg, png, jpg o webp"));
+    }
+    match fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= max => Ok(path),
+        Ok(_) => Err(format!("«{name}» pesa demasiado: como mucho, {} KB", max / 1024)),
+        Err(_) => Err(format!("No encuentro «{name}» en su carpeta")),
+    }
+}
+
+/// La huella de una carpeta: qué archivos tiene, cuánto miden y cuándo cambiaron. Si es otra que
+/// cuando la persona encendió el plugin, ya no es lo que dio por bueno.
+pub fn print_of(folder: &Path) -> Result<String, String> {
+    let (mut files, mut folders) = (Vec::new(), vec![folder.to_owned()]);
+    while let Some(one) = folders.pop() {
+        for entry in fs::read_dir(&one).map_err(|_| "No puedo leer su carpeta")?.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                folders.push(entry.path());
+                continue;
+            }
+            let changed = meta.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+            let name = entry.path().strip_prefix(folder).unwrap_or(&entry.path()).to_string_lossy().replace('\\', "/");
+            files.push(format!("{name}\0{}\0{changed}\n", meta.len()));
+            if files.len() > MAX_FILES {
+                return Err(format!("Su carpeta tiene más de {MAX_FILES} archivos"));
+            }
+        }
+    }
+    files.sort_unstable();
+    let mut hash = Sha256::new();
+    files.iter().for_each(|file| hash.update(file));
+    Ok(hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn folder(name: &str, manifest: Value) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("steerbar-plugin-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FILE), manifest.to_string()).unwrap();
+        dir
+    }
+
+    fn basic() -> Value {
+        json!({ "api": 1, "id": "eco", "name": "Eco", "run": ["node", "eco.mjs"], "agent": { "color": "#c098ff", "can": ["write"] } })
+    }
+
+    fn with(key: &str, value: Value) -> Value {
+        let mut all = basic();
+        all[key] = value;
+        all
+    }
+
+    #[test]
+    fn uno_bien_hecho_se_entiende() {
+        let dir = folder("bien", basic());
+        let m = Manifest::read(&dir).unwrap();
+        assert_eq!((&*m.id, &*m.name, m.run.len(), m.agent.unwrap().can), ("eco", "Eco", 2, vec!["write".to_owned()]));
+        // Así lo guarda a veces el Bloc de notas
+        fs::write(dir.join(FILE), format!("\u{feff}{}", basic())).unwrap();
+        assert!(Manifest::read(&dir).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lo_que_esta_mal_se_dice_sin_abrir_nada() {
+        for (change, why) in [
+            (with("api", json!(API + 1)), "más nueva"),
+            (with("id", json!("claude")), "reservado"),
+            (with("id", json!("Mi Plugin")), "minúsculas"),
+            (with("id", json!("../fuera")), "minúsculas"),
+            (with("name", json!("  ")), "nombre"),
+            (with("run", json!([])), "programa"),
+            (with("agent", Value::Null), "No trae nada"),
+            (with("agent", json!({ "color": "red; background: url(x)" })), "color"),
+            (with("agent", json!({ "color": "#101040" })), "más claro"),
+            (with("agent", json!({ "icon": "../../secreto.svg" })), "su propia carpeta"),
+            (with("agent", json!({ "icon": "C:\\Windows\\x.png" })), "carpeta"),
+            (with("agent", json!({ "icon": "programa.exe" })), "imagen"),
+            (with("agent", json!({ "icon": "no-esta.svg" })), "No encuentro"),
+            (with("agent", json!({ "can": ["mandar"] })), "mandar"),
+            (with("name", json!(3)), "error en la línea"),
+        ] {
+            let dir = folder("mal", change);
+            let error = Manifest::read(&dir).unwrap_err();
+            assert!(error.contains(why), "esperaba «{why}» y dice «{error}»");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn la_huella_cambia_si_cambia_cualquier_archivo() {
+        let dir = folder("huella", basic());
+        fs::create_dir_all(dir.join("dentro")).unwrap();
+        fs::write(dir.join("dentro/eco.mjs"), "uno").unwrap();
+        let first = print_of(&dir).unwrap();
+        assert_eq!(print_of(&dir).unwrap(), first);
+        fs::write(dir.join("dentro/eco.mjs"), "otro").unwrap();
+        let second = print_of(&dir).unwrap();
+        assert_ne!(second, first);
+        fs::write(dir.join("nuevo.dll"), "").unwrap();
+        assert_ne!(print_of(&dir).unwrap(), second);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn la_tarjeta_solo_puede_pedir_las_imagenes_que_declara() {
+        let mut all = basic();
+        all["agent"]["icon"] = "icono.svg".into();
+        let dir = folder("imagenes", all);
+        assert!(Manifest::read(&dir).is_err());
+        fs::write(dir.join("icono.svg"), "<svg/>").unwrap();
+        let m = Manifest::read(&dir).unwrap();
+        assert!(m.shows("icono.svg") && !m.shows(FILE) && !m.shows("../icono.svg") && !m.shows(""));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

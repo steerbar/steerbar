@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "id": "apariencias",
+  "name": "Apariencias de Mati",
+  "version": "1.0.0",
+  "author": "Mati",
+  "description": "Las apariencias por aplicación que tenía Steerbar en la 0.9.18.",
+  "skins": ["proveedores.json"]
+}

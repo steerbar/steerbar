@@ -1,0 +1,120 @@
+/* Steerbar · las apariencias
+   El núcleo comprueba los valores (app/nucleo/src/addons/skin.rs), apariencia.js los pone en la
+   tarjeta y en la isla de al lado, que puede ser de otro agente, y aquí se reparten por las piezas.
+   Sin ninguna elegida, esta hoja no cambia nada.
+
+   Los estados mandan siempre sobre la apariencia: un uso muy alto, un error o un mensaje que no ha
+   llegado se tienen que ver igual en todas. Por eso algunas reglas van con `:where`, que no pesa. */
+
+.skinned>:is(.tabs,.lower,.air),.skinned>.core>*,.detail.skinned{
+  --ink:var(--surface);--raise:var(--raised);--key:var(--button);--line:var(--rule);
+  --text:var(--primary);--soft:var(--secondary);--dim:var(--quiet);--bright:var(--title);--faint:color-mix(in srgb,var(--quiet) 60%,transparent);
+  --coral:var(--brand);--on-coral:var(--brand-text);--yes:var(--allow);--yes-text:var(--allow-text);
+  --del:color-mix(in srgb,#e5483a 24%,var(--raised));--ins:color-mix(in srgb,#2fa35c 24%,var(--raised));
+  /* Sobre una tarjeta clara `--shade` los oscurece; en una oscura son los de siempre */
+  --good:color-mix(in oklab,#83d6a1,#000 var(--shade));--pink:color-mix(in oklab,#ff9bb5,#000 var(--shade));
+  --blue:color-mix(in oklab,#69bfff,#000 var(--shade));--high:color-mix(in oklab,#ffd166,#000 var(--shade));
+  --bad:color-mix(in oklab,#ff8f8f,#000 var(--shade));--done:color-mix(in oklab,#a4ff70,#000 calc(var(--shade)*.6));
+  color:var(--text)
+}
+/* La isla de un agente que no lleva apariencia, junto a la tarjeta de otro que sí */
+.detail:not(.skinned){--action:initial;--control:initial;--select:initial;--primary:initial}
+.skinned :is(.cmd,.words,.scroll){scrollbar-color:var(--faint) transparent}
+
+/* ---------- El papel ---------- */
+/* Son tres piezas que se montan: translúcida es la suma. Si lo fuera cada una, se verían las juntas */
+.skinned .paper{opacity:var(--solid)}
+.skinned .paper i{background:rgb(from var(--surface) r g b / 1)}
+.skinned .paper i:first-child{border-radius:var(--corner) var(--corner) 0 0}
+.skinned .paper i:last-child{border-radius:0 0 var(--corner) var(--corner)}
+.skinned .core:not(.keep) .paper i::after{border-color:var(--edge);border-width:0 1px;opacity:1}
+.skinned .core:not(.keep) .paper i:first-child::after{border-top-width:1px}
+.skinned .core:not(.keep) .paper i:last-child::after{border-bottom-width:1px}
+.skinned .core :is(.halo,.light,.state-bloom),.skinned .halo::after{border-radius:var(--corner)}
+.skinned .state-bloom~:is(.head,.block,#tasks,.foot){--dim:var(--secondary);--soft:var(--primary);text-shadow:0 1px 3px color-mix(in srgb,var(--surface) 70%,transparent)}
+/* El dibujo de arriba y el de abajo van detrás de las letras y no reciben el ratón */
+.skinned .paper i:first-child::before,.detail.skinned header::before,.skinned .foot::after{content:'';position:absolute;inset:1px;pointer-events:none;border-radius:inherit}
+.skinned .paper i:first-child::before,.detail.skinned header::before{background:var(--top);mask:var(--top-mask)}
+.skinned .foot::after{z-index:-1;border-radius:0 0 var(--corner) var(--corner);background:var(--foot);mask:var(--foot-mask)}
+
+/* ---------- Pestañas ---------- */
+.skinned .tab,.skinned .tab-exit:not(.tab-tint),.skinned #add,.skinned #others{
+  --hair:color-mix(in srgb,var(--edge) 75%,transparent);
+  border-radius:var(--tab-corner) var(--tab-corner) 0 0;background:var(--inactive);color:var(--quiet);
+  box-shadow:inset 0 1px var(--hair),inset 1px 0 var(--hair),inset -1px 0 var(--hair)
+}
+.skinned .tab:not(.on):hover,.skinned #add:hover,.skinned #others:hover{background:var(--raised);color:var(--primary)}
+.skinned .tab.on,.skinned .tab-exit.on:not(.tab-tint){
+  background:var(--tab);color:var(--tab-text);
+  box-shadow:inset 0 var(--tab-line-size) var(--tab-line),inset 1px 0 var(--tab-side),inset -1px 0 var(--tab-side)
+}
+.skinned #approvals{border-radius:var(--tab-corner) var(--tab-corner) 0 0;background:color-mix(in srgb,var(--high) 16%,var(--inactive))}
+.skinned #approvals:is(:hover,.on){background:color-mix(in srgb,var(--high) 26%,var(--inactive))}
+
+/* ---------- Tarjeta ---------- */
+.skinned .project,.detail.skinned h2{font-family:var(--display);font-weight:var(--title-weight);letter-spacing:var(--title-spacing)}
+.skinned .project{font-size:var(--title-size)}
+.stage.skinned.wide-card .project{font-size:calc(var(--title-size) + 3px)}
+.skinned .count{align-self:flex-start;padding:0 7px;border-radius:var(--action);background:var(--count);color:var(--count-text);font-size:12px;font-weight:600;line-height:19px}
+.skinned .task{font-size:var(--task-size)}
+.skinned .task.now{border-radius:var(--now-corner);background:var(--now);box-shadow:0 0 0 4px var(--now);color:var(--now-text)}
+.skinned .phrase span{font-family:var(--display);font-size:var(--phrase-size)}
+.skinned .phrase span::after{background:linear-gradient(100deg,color-mix(in srgb,var(--surface) 48%,transparent) 41%,transparent 50%,color-mix(in srgb,var(--surface) 48%,transparent) 59%)}
+:where(.skinned) .used{background:var(--used),var(--brand)}
+
+/* Permisos y preguntas */
+.skinned :is(.acts button,.next,.cover,.option,.wide,.shot-big){border-radius:var(--control)}
+.skinned .acts .always:hover{background:color-mix(in srgb,var(--button),var(--primary) 8%)}
+.skinned .acts .deny:hover{background:color-mix(in srgb,#e5483a 16%,var(--button))}
+.skinned :is(.cmd,.words pre){border-radius:var(--code-corner)}
+.skinned .option:hover{background:color-mix(in srgb,var(--raised),var(--primary) 6%)}
+.skinned .option:not(.picked) i{border-color:var(--faint)}
+.skinned .asks span::before{background:var(--faint)}
+:where(.skinned) .bubble,.skinned .air .bubble{border-radius:var(--control) var(--control) min(5px,var(--control));background:var(--message);color:var(--primary)}
+
+/* ---------- Barras ---------- */
+/* Cada botón lleva el color de su agente, no el de la apariencia */
+.skinned .rail,.skinned .rail .apps>button{--coral:color-mix(in oklab,var(--own),#000 var(--shade))}
+.skinned .rail::after{border-radius:var(--rail-corner);box-shadow:inset 0 0 0 1px var(--edge)}
+.skinned .rail button:not(#face),.skinned .rail .apps>.on::before{border-radius:max(0px,calc(var(--rail-corner) - 6px))}
+.skinned .rail button:not(.on,:hover,:focus-visible){color:var(--secondary)}
+.skinned .rail button:not(#face):is(:hover,:focus-visible){background:var(--raised)}
+.skinned .rail .apps>.on::before{background:color-mix(in srgb,var(--coral) 18%,var(--surface))}
+.skinned .track-ring{stroke:var(--button)}
+.skinned #context-menu{background:var(--panel);border-color:var(--edge)}
+.skinned #context-menu button:is(:hover,:focus-visible){background:var(--raised)}
+.skinned .lower{border-radius:min(var(--corner),22px);background:var(--bar);box-shadow:inset 0 0 0 1px var(--edge),0 10px 24px -8px #0009}
+.skinned .lower>button,.skinned .chat{border-radius:var(--control)}
+.skinned .lower>button{color:var(--secondary)}
+.skinned .lower>button:is(:hover:enabled,.on){background:var(--raised);color:var(--primary)}
+.skinned .chat{background:var(--field);box-shadow:inset 0 0 0 1px var(--edge)}
+.skinned .chat:focus-within{box-shadow:inset 0 0 0 1.5px var(--brand)}
+.skinned .chat textarea{caret-color:var(--brand)}
+.skinned .chat textarea::placeholder{color:var(--quiet)}
+.skinned .chat button{width:var(--send-size);height:var(--send-size);margin:calc((44px - var(--send-size))/2) calc((34px - var(--send-size))/2);border-radius:var(--send-corner);background:var(--send);color:var(--send-text)}
+/* La raya de color al pie de la barra y bajo el título de la isla */
+.skinned .lower::after,.detail.skinned header::after{content:'';position:absolute;height:2px;inset:auto 6px 0;border-radius:2px;background:var(--filament);opacity:.85;pointer-events:none}
+
+/* ---------- La isla de al lado ---------- */
+.stage>.detail.skinned{border:none;border-radius:var(--corner);background:var(--panel);box-shadow:inset 0 0 0 1px var(--edge),0 10px 24px -8px #0009}
+.detail.skinned header{position:relative;margin-bottom:8px;border-radius:var(--corner) var(--corner) 0 0;box-shadow:0 1px var(--rule)}
+.detail.skinned header button{border-radius:var(--control)}
+.detail.skinned header button:hover{background:var(--raised);color:var(--primary)}
+.detail.skinned h2{font-size:var(--head-size);color:var(--title)}
+.detail.skinned .scroll h3,.detail.skinned :is(.pace .big,.stats b){font-family:var(--display)}
+.detail.skinned .words{font-family:var(--reading-font);font-size:var(--reading-size);line-height:1.55;color:var(--reading)}
+.detail.skinned .words code{padding:1px 4px;border-radius:4px;background:var(--raised)}
+.detail.skinned .words pre{box-shadow:inset 0 0 0 1px var(--edge)}
+.detail.skinned .result-actions{gap:8px;padding-top:12px}
+.detail.skinned .result-actions button{padding:2px 13px;border-radius:var(--action);background:var(--raised);color:var(--primary);box-shadow:inset 0 0 0 1px var(--edge)}
+.detail.skinned .result-actions button:last-child{background:var(--main);color:var(--main-text);box-shadow:inset 0 0 0 1px var(--main-edge)}
+.detail.skinned .result-actions button:hover,.skinned .chat button:enabled:hover{filter:brightness(1.2)}
+.detail.skinned :is(button.entry:hover,.pref-row){background:var(--raised)}
+.detail.skinned .pref-row[aria-pressed=true]{background:var(--select)}
+.detail.skinned .entry{border-radius:min(var(--control),13px)}
+.detail.skinned .track{background:var(--raised)}
+.detail.skinned .meter:not(.high,.full) .track i{background:var(--brand)}
+.detail.skinned :is(.bar,.track,.track i){border-radius:var(--bar-corner)}
+.detail.skinned .legend i{border-radius:var(--dot-corner)}
+.detail.skinned .curve{border-radius:var(--curve-corner);background:var(--curve)}
+.detail.skinned .curve .area{opacity:.18}

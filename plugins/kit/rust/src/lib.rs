@@ -1,0 +1,232 @@
+//! Para hacer un plugin de Steerbar en Rust.
+//!
+//! Steerbar abre el programa del plugin y hablan por líneas de JSON. Este kit pone las líneas: aquí
+//! se cuenta cada conversación entera las veces que haga falta, y a la app solo le va lo que cambia.
+//!
+//! ```no_run
+//! use serde_json::json;
+//! use steerbar_kit::{News, Steerbar};
+//!
+//! let (mut steerbar, news) = Steerbar::open();
+//! steerbar.session("1", json!({ "name": "Arregla el inicio", "status": "busy" }), "Voy a mirarlo.");
+//! for one in news {
+//!     if let News::Message { session, id, text } = one {
+//!         steerbar.result(&session, &id, "delivered", "");
+//!         steerbar.session(&session, json!({ "status": "idle" }), &format!("Me has dicho: {text}"));
+//!     }
+//! }
+//! ```
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::{process, thread};
+
+use base64::prelude::*;
+use serde_json::{Map, Value, json};
+
+/// Lo que llega de la app
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// La persona ha escrito a una conversación. Se contesta con [`Steerbar::result`].
+    Message { session: String, id: String, text: String },
+    /// Quiere empezar una conversación nueva con ese mensaje
+    New { id: String, text: String },
+    /// Ha contestado a un permiso o a una pregunta. `answer` es `null` si no se le ha podido enseñar.
+    Answer { session: String, request: String, answer: Value },
+    /// Lo que hacen los demás agentes, para los plugins que escuchan
+    Heard(Value),
+}
+
+impl News {
+    fn read(line: &str) -> Option<Self> {
+        let news: Value = serde_json::from_str(line).ok()?;
+        let of = |name: &str| news[name].as_str().unwrap_or_default().to_owned();
+        Some(match news["type"].as_str()? {
+            "hello" => return None,
+            "message" => Self::Message { session: of("session"), id: of("id"), text: of("text") },
+            "new" => Self::New { id: of("id"), text: of("text") },
+            "answer" => Self::Answer { session: of("session"), request: of("request"), answer: news["answer"].clone() },
+            _ => Self::Heard(news),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Told {
+    set: Map<String, Value>,
+    said: String,
+}
+
+pub struct Steerbar {
+    /// Donde el plugin puede guardar lo suyo. Su propia carpeta no se toca: si cambia, Steerbar
+    /// lo para hasta que la persona lo dé por bueno.
+    pub data: PathBuf,
+    told: HashMap<String, Told>,
+    out: Box<dyn Write + Send>,
+}
+
+impl Steerbar {
+    /// Espera el saludo de la app y se queda escuchándola. Cuando ella se cierra, el programa termina.
+    pub fn open() -> (Self, Receiver<News>) {
+        let mut hello = String::new();
+        if io::stdin().read_line(&mut hello).is_ok_and(|read| read == 0) {
+            process::exit(0);
+        }
+        let hello: Value = serde_json::from_str(&hello).unwrap_or_default();
+        let (send, news) = channel();
+        thread::spawn(move || {
+            for line in io::stdin().lock().lines().map_while(Result::ok) {
+                if let Some(news) = News::read(&line) {
+                    let _ = send.send(news);
+                }
+            }
+            process::exit(0);
+        });
+        (Self::to(io::stdout(), hello["data"].as_str().unwrap_or_default().into()), news)
+    }
+
+    fn to(out: impl Write + Send + 'static, data: PathBuf) -> Self {
+        Self { data, told: HashMap::new(), out: Box::new(out) }
+    }
+
+    fn tell(&mut self, news: &Value) {
+        // Si la app ya no está, no queda nadie para quien trabajar
+        if writeln!(self.out, "{news}").and_then(|()| self.out.flush()).is_err() {
+            process::exit(0);
+        }
+    }
+
+    /// Cuenta cómo está una conversación. `said` es lo último que ha escrito el agente, entero; vacío
+    /// si no ha escrito nada nuevo. Repetir lo mismo no cuesta nada: solo sale lo que ha cambiado.
+    pub fn session(&mut self, id: &str, state: Value, said: &str) {
+        let Value::Object(mut set) = state else { return };
+        let fresh = !self.told.contains_key(id);
+        let told = self.told.entry(id.to_owned()).or_default();
+        set.retain(|name, value| told.set.get(name) != Some(value));
+        let talks = !said.is_empty() && told.said != said;
+        if !fresh && set.is_empty() && !talks {
+            return;
+        }
+        let mut news = json!({ "type": "session", "id": id, "set": set });
+        if talks {
+            news["said"] = said.into();
+            said.clone_into(&mut told.said);
+        }
+        told.set.extend(set);
+        self.tell(&news);
+    }
+
+    /// Esa conversación se ha cerrado
+    pub fn bye(&mut self, id: &str) {
+        if self.told.remove(id).is_some() {
+            self.tell(&json!({ "type": "bye", "id": id }));
+        }
+    }
+
+    /// Cierra las que no estén en la lista
+    pub fn only(&mut self, open: &HashSet<String>) {
+        let gone: Vec<String> = self.told.keys().filter(|id| !open.contains(*id)).cloned().collect();
+        gone.iter().for_each(|id| self.bye(id));
+    }
+
+    /// Pide un permiso o hace una pregunta. La respuesta llega como [`News::Answer`].
+    pub fn ask(&mut self, session: &str, id: &str, request: Value) {
+        self.tell(&json!({ "type": "ask", "session": session, "id": id, "request": request }));
+    }
+
+    /// Eso ya está resuelto. `here`: si se ha hecho caso a lo contestado en Steerbar.
+    pub fn closed(&mut self, id: &str, here: bool) {
+        self.tell(&json!({ "type": "closed", "id": id, "by": if here { "steerbar" } else { "app" } }));
+    }
+
+    /// Enseña una captura. `mime` es `image/png`, `image/jpeg`…, y `tool`, la herramienta que la ha hecho.
+    pub fn image(&mut self, session: &str, id: &str, mime: &str, tool: &str, bytes: &[u8]) {
+        self.tell(&json!({ "type": "image", "session": session, "id": id, "mime": mime, "tool": tool, "data": BASE64_STANDARD.encode(bytes) }));
+    }
+
+    /// Lo gastado de la cuenta: `[{ "kind": "five_hour", "percentUsed": 40, "resetsAt": "2027-01-01T10:00:00Z" }]`.
+    /// `kind` puede ser también `seven_day`.
+    pub fn usage(&mut self, limits: Value) {
+        self.tell(&json!({ "type": "usage", "limits": limits }));
+    }
+
+    /// Cómo ha acabado un mensaje: `delivered` si le ha llegado o `refused`, con el porqué
+    pub fn result(&mut self, session: &str, id: &str, status: &str, reason: &str) {
+        self.tell(&json!({ "type": "result", "session": session, "id": id, "status": status, "reason": reason }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Paper(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Paper {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Paper {
+        fn take(&self) -> Vec<Value> {
+            let bytes = std::mem::take(&mut *self.0.lock().unwrap());
+            String::from_utf8(bytes).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+    }
+
+    #[test]
+    fn solo_sale_lo_que_cambia() {
+        let paper = Paper::default();
+        let mut steerbar = Steerbar::to(paper.clone(), PathBuf::new());
+        steerbar.session("1", json!({ "name": "Una", "status": "busy" }), "Hola");
+        steerbar.session("1", json!({ "name": "Una", "status": "busy" }), "Hola");
+        steerbar.session("1", json!({ "name": "Una", "status": "idle" }), "");
+        assert_eq!(paper.take(), [
+            json!({ "type": "session", "id": "1", "set": { "name": "Una", "status": "busy" }, "said": "Hola" }),
+            json!({ "type": "session", "id": "1", "set": { "status": "idle" } }),
+        ]);
+    }
+
+    #[test]
+    fn se_despide_una_vez_de_las_que_ya_no_estan() {
+        let paper = Paper::default();
+        let mut steerbar = Steerbar::to(paper.clone(), PathBuf::new());
+        steerbar.session("1", json!({}), "");
+        steerbar.session("2", json!({}), "");
+        paper.take();
+        let open = HashSet::from(["2".to_owned()]);
+        steerbar.only(&open);
+        steerbar.only(&open);
+        assert_eq!(paper.take(), [json!({ "type": "bye", "id": "1" })]);
+    }
+
+    #[test]
+    fn las_capturas_y_el_uso_van_como_los_espera_la_app() {
+        let paper = Paper::default();
+        let mut steerbar = Steerbar::to(paper.clone(), PathBuf::new());
+        steerbar.image("1", "i1", "image/png", "Captura", b"hola");
+        steerbar.usage(json!([{ "kind": "five_hour", "percentUsed": 40 }]));
+        assert_eq!(paper.take(), [
+            json!({ "type": "image", "session": "1", "id": "i1", "mime": "image/png", "tool": "Captura", "data": "aG9sYQ==" }),
+            json!({ "type": "usage", "limits": [{ "kind": "five_hour", "percentUsed": 40 }] }),
+        ]);
+    }
+
+    #[test]
+    fn entiende_lo_que_le_llega() {
+        assert_eq!(News::read(r#"{"type":"message","session":"1","id":"m","text":"hola"}"#), Some(News::Message { session: "1".into(), id: "m".into(), text: "hola".into() }));
+        assert_eq!(News::read(r#"{"type":"hello","api":1}"#), None);
+        assert_eq!(News::read("roto"), None);
+        assert!(matches!(News::read(r#"{"type":"now","sessions":[]}"#), Some(News::Heard(_))));
+    }
+}
