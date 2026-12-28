@@ -485,16 +485,15 @@ mod tests {
 
     #[test]
     fn la_guia_cuenta_todos_los_valores_como_son() {
-        for (guide, own, and) in [(include_str!("../../../../plugins/APARIENCIAS.md"), "El de cada agente", "y"), (include_str!("../../../../plugins/THEMES.md"), "Each agent’s own", "and")] {
-            for (name, kind) in VALUES {
-                let row = guide.lines().find(|line| line.starts_with(&format!("| `{name}` |"))).unwrap_or_else(|| panic!("la guía no cuenta «{name}»"));
-                let said = match kind {
-                    Color(_) if *name == "brand" => format!("| {own} |"),
-                    Color(usual) | Paint(usual) | Font(usual) => format!("| `{usual}` |"),
-                    Pixels(usual, least, most) | Number(usual, least, most) => format!("| {usual} | {least} {and} {most} |"),
-                };
-                assert!(row.contains(&said), "de «{name}» tendría que decir {said}");
-            }
+        let guide = include_str!("../../../../plugins/THEMES.md");
+        for (name, kind) in VALUES {
+            let row = guide.lines().find(|line| line.starts_with(&format!("| `{name}` |"))).unwrap_or_else(|| panic!("la guía no cuenta «{name}»"));
+            let said = match kind {
+                Color(_) if *name == "brand" => "| Each agent’s own |".to_string(),
+                Color(usual) | Paint(usual) | Font(usual) => format!("| `{usual}` |"),
+                Pixels(usual, least, most) | Number(usual, least, most) => format!("| {usual} | {least} and {most} |"),
+            };
+            assert!(row.contains(&said), "de «{name}» tendría que decir {said}");
         }
     }
 

@@ -1,6 +1,6 @@
 # Steerbar
 
-**English** · [Español](README.es.md)
+**English** · [Español](https://steer.bar/instalar.html)
 
 **A floating bar for Windows 11 that shows what Claude and ChatGPT are doing in real time, and lets you reply without leaving what you’re doing.**
 

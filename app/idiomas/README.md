@@ -1,33 +1,29 @@
-# Traducir Steerbar
+# Translate Steerbar
 
-La plantilla es [en.json](en.json). Cada idioma tiene un archivo JSON en esta carpeta. El nombre del archivo usa un código de idioma, por ejemplo `es`, `fr` o `pt-BR`.
+The template is [en.json](en.json). Each language has its own JSON file in this folder, named with its language code: `es`, `fr` or `pt-BR`, for example.
 
-## Añadir un idioma
+## Add a language
 
-Desde la raíz del proyecto, con Node.js, crea una copia de la plantilla. Para francés se haría así.
+From the project root, with Node.js, make a copy of the template. For French:
 
 ```sh
 node app/idiomas.mjs --new fr Français
 ```
 
-1. Abre `app/idiomas/fr.json`. En `name` va el nombre del idioma tal como lo llaman sus hablantes. En `messages`, traduce los valores a la derecha de cada clave. Guarda en UTF-8.
-2. Mantén las variables entre llaves. Puedes cambiar su orden. En `input.write`, por ejemplo, el valor en francés podría ser `Écrire à {app}…`. Deja los comandos, las teclas, los nombres de productos y los saltos `\n` donde corresponda.
-3. En los mensajes con plurales, el generador prepara las formas del idioma. La aplicación elige la forma con `Intl.PluralRules`. La forma `other` cubre las que falten. Conserva `{count}` cuando se muestre una cifra.
-4. Genera el archivo de la tarjeta y comprueba la traducción.
+1. Open `app/idiomas/fr.json`. `name` is what speakers of the language call it. In `messages`, translate the value to the right of each key. Save it as UTF-8.
+2. Keep the placeholders in braces. You can change their order: in French, `input.write` could be `Écrire à {app}…`. Leave commands, keys, product names and `\n` line breaks where they belong.
+3. For messages with plurals, the generator adds the forms your language needs, and the app picks one with `Intl.PluralRules`. `other` covers any form that’s missing. Keep `{count}` wherever a number is shown.
+4. Generate the card’s file and check the translation:
 
 ```sh
 node app/idiomas.mjs
 node app/idiomas.mjs --check
 ```
 
-Guarda en Git tanto el JSON como `interfaz/catalogos.js`. Este último se genera para que la tarjeta funcione sin internet, incluso al abrirla como archivo local. Al compilar, la bandeja de Windows lee las etiquetas del mismo JSON.
+Commit both the JSON file and `interfaz/catalogos.js`. The second one is generated so the card works offline, even when opened as a local file. The tray menu takes its labels from the same JSON when you build.
 
-## Probarlo
+## Try it
 
-Compila desde `app` con `cargo build --release --locked -p steerbar`. En **Primeros pasos** o haciendo clic derecho sobre la cara, cambia **Idioma** y comprueba los avisos de permisos, los botones, el menú junto al reloj y el tamaño compacto. Cierra y vuelve a abrir Steerbar para comprobar que recuerda la elección.
+Inside `app`, build with `cargo build --release --locked -p steerbar`. In **Getting started**, or by right-clicking the face and going to **Options**, change the **Language**. Check the permission requests, the buttons, the tray menu and the compact size. Then close Steerbar and open it again to make sure it remembers your choice.
 
-**Automático** consulta los idiomas de interfaz de Windows al arrancar. Para cada uno busca la variante exacta y después su idioma base. Por ejemplo, `es-MX` usa `es` si falta la variante mexicana. Si no encuentra ninguno, usa inglés. Una elección manual tiene prioridad. Las conversaciones, los nombres y los comandos conservan su contenido original.
-
-## When translating into another language
-
-Use `node app/idiomas.mjs --new fr Français` from the project root, replacing the language code and native name. Translate the values in the new JSON file. Keep keys, placeholders such as `{app}`, and line breaks intact. Check plural forms for your language. Run `node app/idiomas.mjs`, then `node app/idiomas.mjs --check`. Commit both the JSON file and `interfaz/catalogos.js`. Rebuild Steerbar and select the language under **Options → Language**.
+**Automatic** looks at your Windows display languages on startup. For each one, it tries the exact variant first and then the base language: `es-MX` uses `es` if there’s no Mexican variant. If none is available, it uses English. A language you pick yourself always wins. Conversations, names and commands stay as they are.

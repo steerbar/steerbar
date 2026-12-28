@@ -1,6 +1,6 @@
 # Steerbar themes
 
-**English** · [Español](APARIENCIAS.md)
+**English** · [Español](https://steer.bar/apariencias.html)
 
 A theme changes the card’s colors, fonts, sizes and backgrounds. It isn’t code: it’s a list of values, and Steerbar checks each one. That’s why it works with future versions and can’t cover a button.
 

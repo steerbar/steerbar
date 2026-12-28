@@ -1,6 +1,6 @@
 # Steerbar plugins
 
-**English** · [Español](LEEME.md)
+**English** · [Español](https://steer.bar/hacer-un-plugin.html)
 
 Steerbar comes with just the essentials: Claude, ChatGPT and the card you direct them from. Everything else comes as a plugin, and anyone can make one.
 
