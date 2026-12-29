@@ -58,6 +58,8 @@ struct Raw {
     #[serde(default)]
     listens: bool,
     #[serde(default)]
+    backdrop: bool,
+    #[serde(default)]
     skins: Vec<String>,
 }
 
@@ -85,6 +87,8 @@ pub struct Manifest {
     pub agent: Option<Agent>,
     /// Quiere saber lo que hacen los demás agentes
     pub listens: bool,
+    /// Pinta detrás de la tarjeta mientras lleva puesta una apariencia suya
+    pub backdrop: bool,
     pub skins: Vec<Skin>,
 }
 
@@ -121,13 +125,16 @@ impl Manifest {
         if raw.name.trim().is_empty() {
             return Err("Le falta el nombre".into());
         }
-        if (raw.agent.is_some() || raw.listens) && raw.run.first().is_none_or(|program| program.trim().is_empty()) {
+        if raw.backdrop && raw.skins.is_empty() {
+            return Err("Para pintar detrás de la tarjeta le falta una apariencia, en «skins»".into());
+        }
+        let runs = raw.agent.is_some() || raw.listens || raw.backdrop;
+        if runs && raw.run.first().is_none_or(|program| program.trim().is_empty()) {
             return Err("Le falta decir qué programa abrir, en «run»".into());
         }
         if raw.agent.is_none() && !raw.listens && raw.skins.is_empty() {
             return Err("No trae nada: ni un agente, ni apariencias, ni escucha a los demás".into());
         }
-        let runs = raw.agent.is_some() || raw.listens;
         let agent = raw.agent.map(|a| Agent::check(a, folder)).transpose()?;
         let skins = raw.skins.iter().map(|file| skin::read(folder, file)).collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
@@ -141,6 +148,7 @@ impl Manifest {
             run: if runs { raw.run } else { Vec::new() },
             agent,
             listens: raw.listens,
+            backdrop: raw.backdrop,
             skins,
         })
     }
@@ -155,7 +163,7 @@ impl Manifest {
         json!({
             "id": self.id, "name": self.name, "version": self.version, "author": self.author, "description": self.description, "translations": self.translations, "homepage": self.homepage,
             "run": self.run.join(" "), "agent": self.agent.as_ref().map(|a| json!({ "icon": a.icon, "color": a.color })), "listens": self.listens,
-            "can": self.agent.as_ref().map(|a| &a.can), "skins": self.skins.iter().map(Skin::view).collect::<Vec<_>>(),
+            "can": self.agent.as_ref().map(|a| &a.can), "skins": self.skins.iter().map(Skin::view).collect::<Vec<_>>(), "backdrop": self.backdrop,
         })
     }
 }
@@ -352,6 +360,7 @@ pub mod tests {
             (with("name", json!("  ")), "nombre"),
             (with("run", json!([])), "programa"),
             (with("agent", Value::Null), "No trae nada"),
+            (with("backdrop", json!(true)), "le falta una apariencia"),
             (with("agent", json!({ "color": "red; background: url(x)" })), "color"),
             (with("agent", json!({ "color": "#101040" })), "más claro"),
             (with("agent", json!({ "icon": "../../secreto.svg" })), "su propia carpeta"),

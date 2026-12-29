@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::hub::Hub;
 use crate::note;
 use manifest::Manifest;
-use runner::{Health, Run, Spec};
+use runner::{Health, Painted, Run, Spec};
 
 /// Lo que se recuerda de una vez para otra
 #[derive(Default, Serialize, Deserialize)]
@@ -54,6 +54,8 @@ struct Shelf {
     runs: HashMap<String, (String, Run)>,
     prints: Prints,
     saved: Saved,
+    /// Si la tarjeta sale ahora mismo en las capturas de pantalla
+    captured: bool,
 }
 
 pub struct Addons {
@@ -76,6 +78,40 @@ pub struct Wish {
     /// La huella que tenía al enseñarlo: se enciende lo que la persona ha visto, y no lo que haya ahora
     print: Option<String>,
 }
+
+/// Dónde está la tarjeta, para el plugin que pinta detrás. Solo medidas: ni lo que pone, ni de quién es.
+#[derive(Deserialize)]
+pub struct Backdrop {
+    /// La apariencia que lleva puesta
+    chosen: String,
+    pieces: Vec<Piece>,
+}
+
+/// En píxeles de la pantalla, desde la esquina de la ventana de Steerbar
+#[derive(Deserialize, Serialize)]
+struct Piece {
+    part: Part,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    radius: i32,
+    /// Cuánto se ve, de 0 a 1, mientras sale o se va
+    opacity: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Part {
+    Card,
+    Rail,
+    Panel,
+    Bar,
+    Tab,
+}
+
+/// Las piezas que se cuentan, como mucho
+const MAX_PIECES: usize = 12;
 
 impl Addons {
     pub fn new(hub: Arc<Hub>, home: PathBuf) -> Arc<Self> {
@@ -180,6 +216,10 @@ impl Addons {
                 if !id.is_empty() && shelf.skin(id).is_none() {
                     return Err("Esa apariencia ya no está".into());
                 }
+                // Entre dos del mismo plugin sigue pintando: ya sabrá cuál es con lo siguiente que se le diga
+                if owner_of(&shelf.saved.skin) != owner_of(id) && let Some(run) = shelf.backdrop() {
+                    run.backdrop(None);
+                }
                 id.clone_into(&mut shelf.saved.skin);
                 self.keep(&shelf);
             }
@@ -224,7 +264,7 @@ impl Addons {
             self.scan(&mut shelf, false);
             let folder = shelf.found.get(id).ok_or("Ese plugin ya no está en su carpeta")?.folder.clone();
             shelf.saved.on.remove(id);
-            if shelf.saved.skin.split_once('/').is_some_and(|(owner, _)| owner == id) {
+            if owner_of(&shelf.saved.skin) == id {
                 shelf.saved.skin.clear();
             }
             self.keep(&shelf);
@@ -259,11 +299,37 @@ impl Addons {
             agent: m.agent.is_some(),
             can: m.agent.as_ref().map(|a| a.can.clone()).unwrap_or_default(),
             listens: m.listens,
+            backdrop: m.backdrop,
             language: self.language.clone(),
         };
         let me = self.me.clone();
         let run = Run::start(spec, self.hub.clone(), move || if let Some(me) = me.upgrade() { me.tell() });
         shelf.runs.insert(id.to_owned(), (print.clone(), run));
+    }
+
+    /// Le dice dónde está la tarjeta al plugin que pinta detrás. Con `window` a cero, no se ve.
+    pub fn backdrop(&self, frame: &Backdrop, window: isize) -> Painted {
+        let shelf = self.lock();
+        // La tarjeta puede no haberse enterado aún de que ha cambiado
+        let Some((_, skin)) = frame.chosen.split_once('/').filter(|_| frame.chosen == shelf.saved.skin) else { return Painted::default() };
+        let Some(run) = shelf.backdrop() else { return Painted::default() };
+        let pieces = &frame.pieces[..frame.pieces.len().min(MAX_PIECES)];
+        let seen = window != 0 && !pieces.is_empty();
+        run.backdrop(seen.then(|| json!({ "type": "backdrop", "hwnd": window, "pid": std::process::id(), "skin": skin, "captured": shelf.captured, "pieces": pieces })))
+    }
+
+    /// La tarjeta sale en las capturas, o ha dejado de salir. Al volver ya va igual lo que un plugin pinte
+    /// detrás: lo siguiente puede ser la captura de un agente.
+    pub fn captured(&self, yes: bool) {
+        let done = {
+            let mut shelf = self.lock();
+            shelf.captured = yes;
+            shelf.backdrop().and_then(|run| run.captured(yes))
+        };
+        // Volver a salir no corre prisa
+        if !yes && let Some(done) = done {
+            done();
+        }
     }
 
     /// Todo lo que la tarjeta necesita saber de los plugins
@@ -300,6 +366,11 @@ impl Addons {
 }
 
 const FILE: &str = "plugins.json";
+
+/// De qué plugin es una apariencia
+fn owner_of(skin: &str) -> &str {
+    skin.split_once('/').map_or("", |(owner, _)| owner)
+}
 
 /// Los plugins de una carpeta. Lo que está en marcha sigue igual hasta que la persona lo recargue.
 fn found_in(plugins: &Path, prints: &mut Prints) -> BTreeMap<String, Found> {
@@ -341,6 +412,16 @@ fn show(folder: &Path) {
 }
 
 impl Shelf {
+    /// El que pinta detrás de la tarjeta: el de la apariencia puesta, si está encendido y sigue como cuando se
+    /// dio por bueno
+    fn backdrop(&self) -> Option<&Run> {
+        let (owner, skin) = self.saved.skin.split_once('/')?;
+        let entry = self.found.get(owner)?;
+        let manifest = entry.manifest.as_ref().ok()?;
+        let (print, run) = self.runs.get(owner)?;
+        (manifest.backdrop && print == &entry.print && manifest.skins.iter().any(|s| s.id == skin)).then_some(run)
+    }
+
     /// Una apariencia entera, con de quién es para poder pedir sus imágenes
     fn skin(&self, chosen: &str) -> Option<Value> {
         let (id, skin) = chosen.split_once('/')?;

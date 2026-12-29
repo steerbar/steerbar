@@ -89,7 +89,7 @@ fn desktop(app: &AppHandle, act: impl FnOnce(&Desktop)) {
 fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
     let server = tauri::async_runtime::block_on(Server::open(0, Some(orders(app.handle().clone()))))?;
     let home: Url = server.url.parse()?;
-    let idle = server.idle();
+    let (idle, captured) = (server.idle(), server.captured());
     let origin = home.origin();
     let window = WebviewWindowBuilder::new(app, "hud", WebviewUrl::External(home))
         .title("Steerbar")
@@ -110,7 +110,7 @@ fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
         .build()?;
     // A partir de aquí la ventana solo se cambia a través de `Desktop`
     let page = window.clone();
-    let place = Arc::new(Place::new(&window, move |event, detail| tell(&page, event, &detail))?);
+    let place = Arc::new(Place::new(&window, move |event, detail| tell(&page, event, &detail), captured)?);
     app.manage(place.clone());
     app.manage(TalkKey::default());
     tray(app)?;
@@ -159,6 +159,7 @@ fn orders(app: AppHandle) -> Shell {
     Box::new(move |order| {
         let place = app.try_state::<Arc<Place>>().ok_or("La ventana aún no está")?;
         match order["action"].as_str().unwrap_or_default() {
+            "backdrop" => return Ok(json!(place.backdrop_target())),
             "shape" => place.set_shape(serde_json::from_value(order["rects"].clone()).map_err(|e| e.to_string())?, order["slack"].as_f64().unwrap_or_default()),
             "drag" => place.grab(order["grab"].as_f64()),
             "fix-position" => return place.fix_position(order["fixed"].as_bool().ok_or("Falta el estado de la chincheta.")?),

@@ -24,7 +24,7 @@ const SCREEN = /^mcp__computer-use__(screenshot|zoom|scroll|mouse_move|(computer
 const fresh = () => ({
   app: 'claude', project: '', cwd: '', title: '', model: '', transcript: '',
   status: 'idle', waitingFor: '', turn: null, pace: newPace(), pens: [],
-  tools: [], agents: [], tasks: [], images: [],
+  tools: [], agents: [], tasks: [], images: [], folding: false,
   context: null, limits: [], limitsAt: 0, cost: null, final: null,
 })
 
@@ -602,6 +602,16 @@ export function register(on) {
     if (runId && typeof workflowName === 'string') nameFlow($, runId, clip(workflowName, 90))
     return r
   })
+
+  // Resumir la conversación para que quepa tarda un rato, y mientras tanto no se ve que haga otra cosa. Lo que adelanta
+  // por si acaso y lo de los subagentes no hacen esperar a nadie. Un Claude Code antiguo no tiene este aviso.
+  try {
+    on('session.compact', async ($, e, next) => {
+      if (e.agentId || e.trigger === 'precompute') return next(e)
+      change($, { folding: true })
+      try { return await next(e) } finally { change($, { folding: false }) }
+    })
+  } catch { /* se queda sin saberlo */ }
 
   // In case one wasn't heard finishing: if no workflow is running when it stops, neither are its agents
   on('classic.Stop', async ($, e, next) => {

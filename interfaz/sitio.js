@@ -155,6 +155,7 @@ function beginTravel() {
   contextMenu(false)
   const top = stage.classList.contains('closed') ? stage.getBoundingClientRect().top : $('tabs').getBoundingClientRect().top
   stage.classList.add('travelling')
+  Backdrop.sync()
   travel = { start: top, y: top, pin: leaning }
   measureTravel()
 }

@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "aurora",
+  "name": "Aurora",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Una aurora que se mueve despacio detrás de la tarjeta. Sirve de plantilla para hacer tu propio fondo, sin compilar nada. Solo en Windows.",
+  "translations": { "en": { "description": "A slow aurora behind the card. Use it as a template for your own backdrop: there’s nothing to build. Windows only." } },
+  "run": ["py", "-3", "aurora.py"],
+  "backdrop": true,
+  "skins": ["noche.json"]
+}

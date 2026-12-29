@@ -89,6 +89,7 @@ function footprint(ms) {
   traceTimer = setTimeout(() => { trace = null; shape() }, ms)
 }
 function shape() {
+  Backdrop.sync()
   if (!shell || shapeTimer || stage.classList.contains('travelling')) return
   shapeTimer = setTimeout(() => {
     shapeTimer = 0

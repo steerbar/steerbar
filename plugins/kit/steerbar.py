@@ -25,6 +25,8 @@ import traceback
 
 # Lo que se espera a que un mensaje se dé por entregado si tu función sigue trabajando con él
 LONG = 1.5
+# Sin noticias de la tarjeta durante este rato, lo que hayas pintado detrás se queda solo en la pantalla
+LEASE = 3
 # Si tu programa se vuelve a abrir, lo que pida no puede llamarse como algo que ya pidió antes
 RUN = os.urandom(4).hex()
 
@@ -35,7 +37,7 @@ class Steerbar:
         self._out, sys.stdout = sys.stdout.buffer, sys.stderr
         self._lock = threading.RLock()
         self._told, self._asked, self._ears, self._count = {}, {}, {}, 0
-        self._todo = queue.Queue()
+        self._todo, self._frames = queue.Queue(), queue.Queue()
         # Lo que hacen los demás agentes, si tu plugin escucha: id → todo lo que se sabe de ella
         self.sessions = {}
         # Los permisos y las preguntas de los demás que esperan respuesta
@@ -53,6 +55,7 @@ class Steerbar:
         self.language = hello['language']
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._work, daemon=True).start()
+        threading.Thread(target=self._paint, daemon=True).start()
 
     # ---------- Si traes un agente ----------
 
@@ -136,6 +139,10 @@ class Steerbar:
 
         De la tarjeta: 'language' (idioma), si la persona lo cambia. Lo que ya habías contado sigue como
         estaba hasta que lo vuelvas a contar.
+
+        Si tu plugin pinta detrás de ella: 'backdrop' (dónde está), con hwnd, pid, skin, captured y pieces.
+        Coloca lo tuyo, haz que salga en las capturas solo si captured es True, y devuelve True si ya se ve.
+        Sin piezas, quítalo todo. Se le llama siempre desde el mismo hilo.
         """
         def add(ear):
             self._ears.setdefault(what, []).append(ear)
@@ -170,6 +177,9 @@ class Steerbar:
                         self._tell({'type': 'closed', 'id': news['request'], 'by': 'steerbar'})
                 if wait:
                     wait.put(news['answer'])
+            elif news['type'] == 'backdrop':
+                # Aparte también: si tarda en contestar, Steerbar da el plugin por colgado
+                self._frames.put(news)
             else:
                 if news['type'] == 'language':
                     # Ya, aunque una función tuya esté ocupando la cola: lo que cuente sale en el nuevo
@@ -183,6 +193,23 @@ class Steerbar:
                 self._hear(self._todo.get())
             except Exception:
                 traceback.print_exc()
+
+    def _paint(self):
+        frame = {'pieces': []}
+        while True:
+            try:
+                frame = self._frames.get(timeout=LEASE if frame['pieces'] else None)
+                while not self._frames.empty():
+                    # Solo cuenta la última: las anteriores ya no son verdad
+                    frame = self._frames.get()
+            except queue.Empty:
+                frame = {'hwnd': 0, 'pieces': []}
+            ready = False
+            try:
+                ready = any([ear(frame) for ear in self._ears.get('backdrop', [])])
+            except Exception:
+                traceback.print_exc()
+            self._tell({'type': 'backdrop', 'ready': ready, 'captured': frame.get('captured', False)})
 
     def _emit(self, what, *news):
         for ear in self._ears.get(what, []):

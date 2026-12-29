@@ -1,163 +1,230 @@
 'use strict'
-/* Steerbar · la cara. Una prueba compara sus cápsulas y sus curvas con las del editor de expresiones.
-   Calculamos una vez las poses de cada gesto para animar la cara sin
-   medir la tarjeta en cada fotograma. */
+/* Steerbar · la cara
+   Los mismos tres guiones son la cara y el dibujo de lo que hace el agente, y se van turnando: entre un dibujo y otro
+   siempre vuelve ella. Aquí se decide cuándo sale cada cosa. Las poses están en gestos.js y qué está pasando lo dice
+   drawFace, en actividad.js.
+   Lleva su propio reloj en vez de las animaciones del navegador: así sabe siempre qué pose se está viendo y, si algo la
+   interrumpe a mitad, lo siguiente sale justo de ahí. No mide nada de la tarjeta. */
 const FaceMotion = (() => {
-  const button = document.getElementById('face')
-  const parts = [...button.querySelectorAll('g rect')]
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const base = [[21,18.5],[79,18.5],[63,42.5]]
-  const gestures = {
-    idle:       { ms: 3650, lag: 0 },
-    loading:    { ms: 1550, lag: 60 },
-    working:    { ms: 1950, lag: 30 },
-    thinking:   { ms: 2400, lag: 45 },
-    permission: { ms: 1900, lag: 10 },
-    question:   { ms: 2250, lag: 35 },
-    done:       { ms: 1500, lag: 35 },
-    error:      { ms: 1450, lag: 5 },
-    hover:      { ms: 900, lag: 20 },
+  const { LOGO, FACES, DRAWINGS, MOUTHS, OUT, BACK, soft, mixStroke, mixPose, leaving, coming, paint } = Gestures
+  const button = document.getElementById('face'), strokes = [...button.querySelectorAll('g path')], root = document.documentElement
+
+  const QUICK = 180                  // lo que tarda en ponerse recta para empezar un gesto
+  const LEAST = 900                  // lo que se ve la cara, como poco, antes de un dibujo nuevo
+  const AGAIN = 2400                 // y antes de repetir el mismo
+  const CUT = 1000                   // lo que se ve un dibujo cuando ya está haciendo otra cosa
+  const SLEEP = 5 * 60000            // sin nada que hacer, se duerme
+
+  const BUSY = new Set(['working', 'thinking'])                   // las que se turnan con los dibujos
+  const LOOPS = new Set(['idle', 'loading', 'talking', ...BUSY])  // las demás se hacen una vez y se quedan
+  const DEAF = new Set(['permission', 'question', 'listening'])   // con estas la boca no es de la voz
+  const WINKS = new Set(['idle', 'done', 'plan', ...BUSY])
+
+  /* Con los efectos de Windows apagados está quieta; oculta, ni eso */
+  const resting = () => document.hidden || root.classList.contains('calm')
+
+  /* ---------- El reloj ---------- */
+
+  let line = [], began = 0, after    // los tramos que quedan, cuándo ha empezado el primero y qué toca al acabar
+  let seen = LOGO                    // la pose que se está viendo
+  let lips = null                    // la boca cuando habla, que va aparte del gesto
+  let timer, frame, painted = 0
+
+  const rest = (name, pose) => ({ name, ms: Infinity, at: () => pose, until: () => Infinity })
+  const pass = (name, to, ms, how, from = seen) => ({ name, ms, at: t => mixPose(from, to, how(t)) })
+  const straight = t => soft(t / QUICK)
+
+  function stop() {
+    clearTimeout(timer)
+    cancelAnimationFrame(frame)
   }
-  const clamp = (x,lo,hi) => Math.min(hi,Math.max(x,lo))
-  const round = x => +x.toFixed(3)
-  const pos=(n,t)=>clamp((n-t[0])/(t[1]-t[0]),0,1)
-  function ease(t){return t*t*(3-2*t)}
-  function pulse(t,a,b,c,d){return ease(pos(t,[a,b]))-ease(pos(t,[c,d]))}
-  function shape(k,phase,j){
-   const g=gestures[k], a=1, eye=j<2, r=j===1, m=j===2
-   const lag=g.lag/g.ms
-   const t=clamp((phase-j*lag)/(1-2*lag),0,1)
-   const p=(...args)=>pulse(t,...args)
-   let x=0,y=0,h=1,w=1
-   switch(k){
-   case 'idle':
-    if(eye)h-=.72*p(.43,.456,.47,.506)
-    else y=.7*p(.43,.47,.51,.58)
-    break
-   case 'loading':{
-    const open=p(.10,.24,.25,.38)
-    y=-4.5*open;h-=.62*p(.02,.09,.11,.21);h+=.06*open
-    break}
-   case 'working':
-    x=(eye?4.7:2.4)*(p(.07,.22,.38,.53)-p(.53,.65,.79,.92))
-    if(eye)h-=.19*p(.03,.16,.82,.96)
-    break
-   case 'thinking':
-    y=(eye?-4.6:-1.6)*p(.08,.27,.68,.85)
-    x=(eye?-3.2:-2)*p(.14,.29,.51,.68)+(eye?2:1.6)*p(.55,.65,.73,.85)
-    if(eye)h-=.52*p(.72,.76,.78,.825)
-    break
-   case 'permission':{
-    const q=p(.08,.16,.18,.27)+.76*p(.3,.38,.40,.52)
-    y=(eye?-4:1)*q
-    if(m)w-=.13*q
-    else h+=.09*q
-    break}
-   case 'question':{
-    const lift=p(.10,.27,.64,.84)
-    y=(r?-6:j===0?1.1:0)*lift;x=(m?-4:1)*lift
-    if(j===0)h-=.14*lift
-    break}
-   case 'done':
-    y=2*p(.05,.13,.14,.21)-6.7*p(.15,.31,.33,.50)+1.5*p(.43,.52,.535,.64)
-    if(eye)h-=.38*p(.04,.13,.14,.23)+.15*p(.42,.52,.54,.67)
-    if(m)w+=.09*p(.24,.34,.49,.62)
-    break
-   case 'error':
-    x=4.2*(p(.06,.12,.125,.20)-p(.14,.21,.23,.30)+.64*p(.24,.31,.32,.40)-.3*p(.33,.41,.42,.49))
-    if(eye)h-=.31*p(.04,.12,.36,.52)
-    break
-   case 'hover':
-    if(r)h-=.82*p(.12,.25,.32,.51)
-    else y=-1.85*p(.12,.31,.33,.55)
-    break
-   }
-   const width=34*(1+(w-1)*a),height=17*Math.max(.15,1+(h-1)*a)
-   return [base[j][0]+x*a-width/2,base[j][1]+y*a-height/2,width,height,height/2].map(round)
+  function play(parts, next) {
+    line = parts
+    after = next
+    began = performance.now()
+    if (!talking()) lips = null
+    tick()
   }
 
-  const loops = new Set(['idle','loading','working','thinking'])
-  const cache = new Map()
-  function frames(name) {
-    if (cache.has(name)) return cache.get(name)
-    const { ms } = gestures[name]
-    const n = Math.ceil(ms * .06)
-    // Los bucles activos muestran una de cada dos poses. El guiño es breve.
-    const stride = name === 'idle' ? 1 : 2
-    const changes = new Set([0])
-    const tracks = parts.map((_,j) => {
-      const poses = Array.from({length:n+1}, (_,i) => shape(name, i/n, j).map(v => v+'px'))
-      if (loops.has(name)) {
-        for (let i = stride; i < n; i += stride) {
-          if (poses[i].some((v,k) => v !== poses[i-stride][k])) changes.add(i)
-        }
-      }
-      return poses.flatMap(([x,y,width,height,rx],i) => {
-        // Durante las pausas solo necesitamos los extremos.
-        if (i && i<n && poses[i].every((v,k) => v===poses[i-1][k] && v===poses[i+1][k])) return []
-        return [{ offset:i/n, x, y, width, height, rx, ry:rx }]
-      })
-    })
-    const motion = { tracks, times: [...changes].sort((a,b) => a-b).map(i => ms*i/n) }
-    cache.set(name, motion)
-    return motion
+  function mouth(stroke, now) {
+    const t = (now - lips.at) / lips.ms, pose = mixStroke(lips.from, lips.to ?? stroke, soft(t))
+    if (t >= 1 && !lips.to) lips = null
+    return pose
   }
 
-  let state = '', running = [], timer
-  function runLoop(ms, times) {
-    for (const animation of running) {
-      animation.pause()
-      animation.currentTime = 0
+  function tick() {
+    stop()
+    const now = performance.now()
+    let part = line[0]
+    while (!part.loop && now - began >= part.ms) {
+      if (line.length === 1) return after()
+      began += part.ms
+      line.shift()
+      part = line[0]
     }
-    if (times.length < 2) return
-    const started = performance.now()
-    let last = 0
-    function tick() {
-      // Si el hilo se ocupa, se muestra la pose que toca sin acumular retraso.
-      const phase = (performance.now() - started) % ms
-      const next = times.findIndex(time => time > phase)
-      const time = times[next === -1 ? times.length - 1 : next - 1]
-      if (time !== last) {
-        for (const animation of running) animation.currentTime = time
-        last = time
-      }
-      // Todos los bucles vuelven a la pose de partida antes de acabar.
-      const wake = next === -1 ? ms + times[1] : times[next]
-      timer = setTimeout(tick, Math.ceil(wake - phase))
+    const t = part.loop ? (now - began) % part.ms : now - began, pose = part.at(t)
+    const speaking = lips && now - lips.at < lips.ms
+    seen = lips ? [pose[0], pose[1], mouth(pose[2], now)] : pose
+    paint(strokes, seen)
+    painted = now
+    if (button.dataset.expression !== part.name) button.dataset.expression = part.name
+    // En las pausas no se despierta hasta que le toque moverse
+    const quiet = speaking ? 0 : (part.until?.(t) ?? t) - t
+    if (quiet === Infinity) return
+    if (quiet > 24) timer = setTimeout(tick, quiet)
+    else if (part.slow && !speaking) timer = setTimeout(() => { frame = requestAnimationFrame(tick) }, 24)
+    else frame = requestAnimationFrame(again)
+  }
+  /* En una pantalla muy rápida no hace falta seguirle el ritmo */
+  function again() {
+    if (performance.now() - painted < 12) frame = requestAnimationFrame(again)
+    else tick()
+  }
+
+  /* ---------- Los turnos ---------- */
+
+  /* Lo que se quiere ver: la cara, el dibujo que la acompaña, otra cara antes y de quién es */
+  let wish = { face: '', drawing: '', first: '', about: [] }
+  let mode = ''                      // «face», «drawing», «sign» (el dibujo de lo que te espera o acaba) o «wink»
+  let showing = '', drawn = ''       // la cara que se ve y el último dibujo
+  let since = 0, arrives = 0, turn   // cuándo empezó lo que se ve, lo que tarda en llegar y el aviso del siguiente cambio
+  let idleSince = 0
+  let saying = ''
+
+  const talking = () => !!saying && !resting() && mode !== 'sign' && !DEAF.has(wish.face)
+  const awake = () => SLEEP - (Date.now() - idleSince)
+
+  function begin(what) {
+    clearTimeout(turn)
+    mode = what
+    since = performance.now()
+  }
+
+  /* La cara de ahora, desde lo que se esté viendo. Si era de las que se quedan, ya ha hecho su gesto. */
+  function showFace() {
+    begin('face')
+    if (wish.face === 'idle' && !saying && awake() <= 0) return doze()
+    showing = talking() && !BUSY.has(wish.face) ? 'talking' : wish.face
+    if (talking()) lips ??= { from: seen[2], to: MOUTHS[saying], at: since, ms: QUICK }
+    const face = FACES[showing], loop = LOOPS.has(showing), to = loop ? LOGO : face.still
+    arrives = seen === to ? 0 : BACK
+    play([pass(showing, to, arrives, coming), loop ? { ...face, name: showing, loop } : rest(showing, to)])
+    turns()
+  }
+
+  function draw() {
+    begin('drawing')
+    drawn = wish.drawing
+    const drawing = DRAWINGS[drawn]
+    play([pass(drawn, drawing.at(0), OUT, leaving), { ...drawing, name: drawn, slow: true }], showFace)
+  }
+
+  /* Mira si toca cambiar y, si aún no, cuándo */
+  function turns() {
+    if (mode !== 'face' && mode !== 'drawing') return
+    clearTimeout(turn)
+    const spent = performance.now() - since, at = (ms, what) => { turn = setTimeout(what, Math.max(0, ms - spent)) }
+    if (mode === 'drawing') { if (wish.drawing !== drawn) at(OUT + CUT, showFace) }
+    else if (talking()) return
+    else if (wish.face === 'idle') turn = setTimeout(showFace, Math.max(0, awake()))
+    else if (!BUSY.has(wish.face)) return
+    else if (!wish.drawing) { if (showing !== wish.face) showFace() }
+    // El mismo dibujo espera a que la cara acabe su gesto
+    else at(arrives + (wish.drawing === drawn ? Math.max(AGAIN, FACES[showing].ms) : LEAST), draw)
+  }
+
+  /* Lo que te espera o lo que acaba no hace cola: su dibujo una vez y luego la cara, que se queda */
+  function start() {
+    drawn = ''
+    if (LOOPS.has(wish.face)) return showFace()
+    begin('sign')
+    const parts = []
+    if (wish.first) parts.push(pass(wish.first, LOGO, QUICK, straight), { ...FACES[wish.first], name: wish.first })
+    if (wish.drawing) {
+      const drawing = DRAWINGS[wish.drawing]
+      parts.push(pass(wish.drawing, drawing.at(0), OUT, leaving, wish.first ? LOGO : seen), { ...drawing, name: wish.drawing })
+    }
+    if (parts.length) play(parts, stay)
+    else stay()
+  }
+  function stay() {
+    begin('face')
+    if (talking()) return showFace()
+    showing = wish.face
+    const face = FACES[showing], straighten = seen === LOGO ? 0 : QUICK
+    play([wish.drawing ? pass(showing, LOGO, BACK, coming) : pass(showing, LOGO, straighten, straight), { ...face, name: showing }, rest(showing, face.at(face.ms))])
+  }
+
+  /* Dormida se queda quieta. Si ya lo estaba mientras no se veía la ventana, no hace falta verla cerrar los ojos. */
+  function doze() {
+    showing = 'asleep'
+    const { ms, at } = FACES.asleep, late = awake() < -1000
+    play([...(late ? [] : [pass(showing, LOGO, QUICK, straight), { ...FACES.asleep, name: showing }]), rest(showing, at(ms))])
+  }
+  function wake() {
+    if (wish.face !== 'idle') return
+    const asleep = showing === 'asleep'
+    idleSince = Date.now()
+    if (resting()) settle()
+    else if (asleep) showFace()
+    else turns()
+  }
+
+  /* Quieta, en la pose que mejor cuenta lo que pasa */
+  function settle() {
+    stop()
+    clearTimeout(turn)
+    if (document.hidden) return
+    lips = null
+    showing = wish.face === 'idle' && awake() <= 0 ? 'asleep' : wish.face
+    line = [rest(showing, FACES[showing].still)]
+    tick()
+    if (showing === 'idle') turn = setTimeout(settle, awake())
+  }
+  const restart = () => { if (wish.face) resting() ? settle() : start() }
+
+  /* ---------- Lo que la mueve ---------- */
+
+  function show(face, { drawing = '', first = '', about = [] } = {}) {
+    const was = wish, news = about.some(id => !was.about.includes(id))
+    if (face === 'idle' && was.face !== 'idle') idleSince = Date.now()
+    wish = { face, drawing, first, about }
+    // De las que se quedan solo se repite el gesto si es por otra cosa: otro permiso, otra respuesta
+    if (face === was.face && drawing === was.drawing && (LOOPS.has(face) || !news)) return
+    if (!resting() && BUSY.has(face) && BUSY.has(was.face)) turns()
+    else restart()
+  }
+
+  /* Al leer en voz alta la boca va por libre: el núcleo dice qué forma toca y los ojos siguen a lo suyo. Los dibujos
+     esperan, porque la taparían. Si algo te espera, manda su cara. */
+  function speak(shape = '') {
+    const was = talking()
+    saying = Object.hasOwn(MOUTHS, shape) ? shape : ''
+    const now = talking()
+    if (!was && !now) return
+    if (!now) idleSince = Date.now()
+    lips = { from: seen[2], to: now ? MOUTHS[saying] : null, at: performance.now(), ms: was && now ? 70 : QUICK }
+    // Si trabaja o piensa, los ojos ya están en lo suyo
+    if (was !== now && mode !== 'wink') {
+      if (mode !== 'face' || !BUSY.has(wish.face) || showing !== wish.face) return showFace()
+      begin('face')
+      turns()
     }
     tick()
   }
 
-  function play(name) {
-    clearTimeout(timer)
-    for (const animation of running) {
-      animation.onfinish = null
-      animation.cancel()
-    }
-    running = []
-    button.dataset.expression = name
-    if (!name || reduced.matches || document.hidden) return
-    const { tracks, times } = frames(name)
-    const duration = gestures[name].ms
-    const loop = loops.has(name)
-    const iterations = loop ? Infinity : name === 'permission' ? 2 : 1
-    running = parts.map((part,j) => part.animate(tracks[j], {duration, iterations}))
-    if (loop) runLoop(duration, times)
-    if (name === 'hover') running[0].onfinish = () => {
-      if (loops.has(state)) play(state)
-      else button.dataset.expression = state
-    }
-  }
+  /* El guiño sale al momento. Mientras hace una señal no se la corta. */
   button.addEventListener('pointerenter', () => {
-    if (state && !['permission','question','error','loading'].includes(state)) play('hover')
+    if (resting() || mode === 'sign' || !WINKS.has(wish.face)) return
+    idleSince = Date.now()
+    begin('wink')
+    showing = 'hover'
+    play([pass(showing, LOGO, seen === LOGO ? 0 : QUICK, straight), { ...FACES.hover, name: showing }], showFace)
   })
-  reduced.addEventListener('change', () => play(state))
-  document.addEventListener('visibilitychange', () => play(state))
-  return {
-    show(name) {
-      if (state === name) return
-      state = Object.hasOwn(gestures,name) ? name : 'idle'
-      play(state)
-    },
-  }
+  document.getElementById('stage').addEventListener('pointerenter', wake)
+  document.addEventListener('visibilitychange', restart)
+  let calm = root.classList.contains('calm')
+  new MutationObserver(() => { if (calm !== (calm = root.classList.contains('calm'))) restart() }).observe(root, { attributes: true, attributeFilter: ['class'] })
+
+  return { show, speak }
 })()

@@ -28,14 +28,16 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::addons::{self, Addons};
 use crate::hub::{Hub, TextPart};
 use crate::link::{self, dir};
+use crate::reader::{self, Reader};
 use crate::score::Scores;
-use crate::voice::{Voice, Wish};
+use crate::voice::{self, Voice};
 use crate::{Shell, agents, chatgpt, note, pictures, plugin, terminal};
 
 pub struct App {
     pub hub: Arc<Hub>,
     pub addons: Arc<Addons>,
     pub voice: Arc<Voice>,
+    pub reader: Arc<Reader>,
     pub port: u16,
     pub plugin_token: String,
     pub ui_token: String,
@@ -106,6 +108,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/forget", post(ui_forget))
         .route("/shell", post(ui_shell))
         .route("/voice", post(ui_voice))
+        .route("/read", post(ui_read))
         .route("/agent", post(ui_agent))
         .route("/plugin", post(ui_plugin))
         .route("/tabs", post(ui_tabs))
@@ -396,6 +399,7 @@ fn with_shell(app: &App, mut hello: Value) -> String {
     hello["version"] = env!("CARGO_PKG_VERSION").into();
     hello["addons"] = app.addons.state();
     hello["voice"] = app.voice.state();
+    hello["reader"] = app.reader.state();
     hello["tabs"] = tabs();
     hello["terminal"] = terminal::is_installed().into();
     hello.to_string()
@@ -458,6 +462,13 @@ async fn ui_forget(State(app): Shared, Json(of): Json<Of>) -> Json<Value> {
 
 /// Lo que solo puede hacer la ventana: moverse, coger el foco, esconderse…
 async fn ui_shell(State(app): Shared, Json(mut order): Json<Value>) -> Response {
+    // El identificador de ventana lo da la aplicación nativa, nunca la página ni un plugin.
+    if order["action"] == "backdrop" {
+        let Ok(frame) = serde_json::from_value::<addons::Backdrop>(order) else { return StatusCode::BAD_REQUEST.into_response() };
+        let hwnd = app.order(json!({ "action": "backdrop" })).and_then(Result::ok)
+            .and_then(|v| v.as_i64()).unwrap_or_default() as isize;
+        return Json(app.addons.backdrop(&frame, hwnd)).into_response();
+    }
     // La interfaz dice qué sesión; en qué ventana está lo averigua el núcleo
     if order["action"] == "agent" && order["provider"] == "claude" {
         let session = order["session"].as_str().unwrap_or_default().to_owned();
@@ -469,8 +480,22 @@ async fn ui_shell(State(app): Shared, Json(mut order): Json<Value>) -> Response 
     app.order(order).map_or_else(|| StatusCode::NOT_FOUND.into_response(), outcome)
 }
 
-async fn ui_voice(State(app): Shared, Json(wish): Json<Wish>) -> Response {
-    match tokio::task::spawn_blocking(move || app.voice.wish(wish)).await {
+async fn ui_voice(State(app): Shared, Json(wish): Json<voice::Wish>) -> Response {
+    let done = move || {
+        // Si siguiera leyendo, el micrófono la oiría a ella
+        if matches!(wish, voice::Wish::Start { .. }) {
+            app.reader.stop();
+        }
+        app.voice.wish(wish)
+    };
+    match tokio::task::spawn_blocking(done).await {
+        Ok(done) => outcome(done.map(|()| json!({}))),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn ui_read(State(app): Shared, Json(wish): Json<reader::Wish>) -> Response {
+    match tokio::task::spawn_blocking(move || app.reader.wish(wish)).await {
         Ok(done) => outcome(done.map(|()| json!({}))),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -595,16 +620,20 @@ files! {
     "names.js" => "text/javascript; charset=utf-8",
     "pace.js" => "text/javascript; charset=utf-8",
     "movimiento.js" => "text/javascript; charset=utf-8",
+    "gestos.js" => "text/javascript; charset=utf-8",
     "cara.js" => "text/javascript; charset=utf-8",
     "efectos.js" => "text/javascript; charset=utf-8",
     "preferencias.js" => "text/javascript; charset=utf-8",
     "empezar.js" => "text/javascript; charset=utf-8",
     "agentes.js" => "text/javascript; charset=utf-8",
     "apariencia.js" => "text/javascript; charset=utf-8",
+    "fondo.js" => "text/javascript; charset=utf-8",
     "estado.js" => "text/javascript; charset=utf-8",
     "conexion.js" => "text/javascript; charset=utf-8",
     "avisos.js" => "text/javascript; charset=utf-8",
     "mensajes.js" => "text/javascript; charset=utf-8",
+    "titler.js" => "text/javascript; charset=utf-8",
+    "titulos.js" => "text/javascript; charset=utf-8",
     "pestanas.js" => "text/javascript; charset=utf-8",
     "actividad.js" => "text/javascript; charset=utf-8",
     "dibujo.js" => "text/javascript; charset=utf-8",
@@ -616,6 +645,7 @@ files! {
     "pistas.js" => "text/javascript; charset=utf-8",
     "partida.js" => "text/javascript; charset=utf-8",
     "voz.js" => "text/javascript; charset=utf-8",
+    "lectura.js" => "text/javascript; charset=utf-8",
     "plugins.js" => "text/javascript; charset=utf-8"
 }
 
@@ -666,7 +696,7 @@ mod tests {
     fn app(shell: Option<Shell>) -> App {
         let hub: Arc<Hub> = Arc::default();
         let addons = Addons::new(hub.clone(), "no-hay".into());
-        App { hub, addons, voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() }
+        App { hub, addons, voice: Voice::new(|_| {}), reader: Reader::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() }
     }
 
     /// Every route of the plugin goes through `is_theirs`

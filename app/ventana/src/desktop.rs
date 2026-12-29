@@ -85,6 +85,10 @@ mod windows {
             self.hwnd as HWND
         }
 
+        pub fn handle(&self) -> isize {
+            self.hwnd
+        }
+
         pub fn visible(&self) -> bool {
             unsafe { IsWindowVisible(self.hwnd()) != 0 }
         }
@@ -115,9 +119,13 @@ mod windows {
         pub fn show(&self) {
             unsafe { ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE) };
             // Windows puede olvidar esto al ocultar la ventana y volver a enseñarla
-            self.capture(self.captured.load(Ordering::Relaxed));
+            self.capture(self.is_captured());
             self.restyle(WS_EX_LAYERED, 0);
             self.raise();
+        }
+
+        pub fn is_captured(&self) -> bool {
+            self.captured.load(Ordering::Relaxed)
         }
 
         /// Con `false` no sale en ninguna captura ni grabación de la pantalla
@@ -453,6 +461,10 @@ mod other {
         }
 
         pub fn raise(&self) {}
+
+        pub fn handle(&self) -> isize { 0 }
+
+        pub fn is_captured(&self) -> bool { false }
 
         pub fn capture(&self, _visible: bool) {}
 

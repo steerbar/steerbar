@@ -15,9 +15,10 @@
 - **See it at a glance:** what each agent is doing, how long it has taken, what’s left of its plan and how much you’ve used.
 - **With the app or in the terminal:** Claude Code shows up and takes your replies the same way in both.
 - **Reply from there:** permission requests with the whole command in front of you, questions and messages. By voice too, without the internet.
+- **It reads out loud** what the agent says as it works and its reply, if you want. The voice is a separate download and works without the internet too.
 - **It stays out of your way:** it doesn’t take the focus from your game or appear in your screenshots, and it keeps working when the windows are covered.
 - **It doesn’t spend tokens** or use any AI API. What you see stays on your computer.
-- **It grows with [plugins](plugins/README.md):** other agents and [themes](plugins/THEMES.md). Your first one takes two minutes.
+- **It grows with [plugins](plugins/README.md):** other agents, [themes](plugins/THEMES.md) and [backdrops](plugins/README.md#a-backdrop), like glass that refracts your screen. Your first one takes two minutes.
 
 ## Install it
 

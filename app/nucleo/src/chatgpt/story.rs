@@ -106,6 +106,8 @@ pub struct Story {
     goal: Option<Value>,
     images: Vec<Value>,
     context: Value,
+    /// Cuándo ha resumido la conversación para que quepa. Codex solo lo apunta al acabar.
+    folded: i64,
     limits: Vec<Value>,
     limits_at: i64,
     pace: Pace,
@@ -197,6 +199,7 @@ impl Story {
             "tasks": plan,
             "images": images,
             "context": self.context,
+            "folded": self.folded,
             "limits": self.limits,
             "limitsAt": self.limits_at,
             "final": self.end.as_ref().map(|(text, at)| json!({ "text": text, "at": at })),
@@ -244,6 +247,7 @@ impl Story {
         match (text(&row["type"]), text(&p["type"])) {
             ("session_meta", _) => self.meet(p),
             ("turn_context", _) => self.model = text(&p["model"]).to_owned(),
+            ("compacted", _) => self.folded = at,
             ("token_usage_record", _) => {
                 self.step_done(&p["usage"], at);
                 self.pace.tokens = p["thread_token_usage"]["output_tokens"].as_i64().unwrap_or(self.pace.tokens);
@@ -789,6 +793,14 @@ mod tests {
         assert_eq!(one.tools[0].input["more"], 1);
         assert!(one.stopped() && !one.busy());
         assert_eq!(one.state(&[])["final"], Value::Null);
+    }
+
+    #[test]
+    fn dice_cuando_ha_resumido_la_conversacion() {
+        let mut one = story(&[]);
+        assert_eq!(one.state(&[])["folded"], 0);
+        one.take(&row(5, "compacted", json!({ "message": "", "replacement_history": [] })));
+        assert_eq!(one.state(&[])["folded"], one.last);
     }
 
     #[test]

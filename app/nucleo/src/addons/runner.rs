@@ -9,13 +9,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use tokio::sync::broadcast::error::RecvError;
@@ -41,6 +42,14 @@ const SECOND: u64 = if cfg!(test) { 20 } else { 1000 };
 const PATIENCE: Duration = Duration::from_millis(3 * SECOND);
 /// Si dura esto, lo de antes ya no cuenta
 const STEADY: Duration = Duration::from_secs(60);
+/// Lo que vale que un fondo diga que ya se ve. Si no lo repite, la tarjeta deja de transparentar.
+const SEEN: Duration = Duration::from_secs(2);
+/// Cada cuánto se mira si un fondo contesta, y a cuántas se le da por colgado. Se cuentan las veces y no el
+/// tiempo, porque el ordenador puede haber estado suspendido.
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
+const HUNG: u32 = 10;
+/// Lo que se espera a que un fondo salga de las capturas. Mientras tanto está parado quien va a hacer una.
+const ASIDE: Duration = Duration::from_millis(250);
 
 pub struct Spec {
     pub id: String,
@@ -53,6 +62,7 @@ pub struct Spec {
     pub agent: bool,
     pub can: Vec<String>,
     pub listens: bool,
+    pub backdrop: bool,
     /// El de la tarjeta, el mismo para todos. Puede cambiar con el programa ya abierto.
     pub language: Arc<Mutex<String>>,
 }
@@ -67,8 +77,37 @@ pub enum Health {
     Broken(String),
 }
 
+/// Cómo va el que pinta detrás de la tarjeta
+#[derive(Default)]
+struct Painting {
+    /// Cuándo ha dicho por última vez que se ve
+    seen: Option<Instant>,
+    /// Lo último que dijo es que se ve: algo suyo hay en la pantalla
+    there: bool,
+    /// Se le ha hablado y todavía no ha contestado
+    asked: bool,
+    /// Ha contestado algo desde la última vez que se miró
+    answered: bool,
+    /// Lo último que se le ha dicho, por si hay que repetírselo
+    frame: Option<Value>,
+    /// Si lo suyo sale en las capturas, según él. Nada, si aún no lo ha dicho.
+    captured: Option<bool>,
+}
+
+/// Lo que la tarjeta necesita saber de quien pinta detrás
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Painted {
+    /// Ya se ve: puede transparentar
+    pub ready: bool,
+    /// No puede pintar mientras ella salga en las capturas
+    pub refused: bool,
+}
+
 struct Shared {
     on: AtomicBool,
+    painting: Mutex<Painting>,
+    /// Quien pinta detrás ha contestado algo
+    replied: Condvar,
     /// Por donde se le habla mientras está abierto
     line: Mutex<Option<SyncSender<String>>>,
     process: Mutex<Option<Arc<Process>>>,
@@ -108,7 +147,7 @@ pub struct Run {
 
 impl Run {
     pub fn start(spec: Spec, hub: Arc<Hub>, changed: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared { on: true.into(), line: Mutex::default(), process: Mutex::default(), health: Mutex::new(Health::Opening), changed: Box::new(changed), live: Mutex::default() });
+        let shared = Arc::new(Shared { on: true.into(), painting: Mutex::default(), replied: Condvar::new(), line: Mutex::default(), process: Mutex::default(), health: Mutex::new(Health::Opening), changed: Box::new(changed), live: Mutex::default() });
         if spec.agent {
             let to = shared.clone();
             let can = spec.can.clone();
@@ -128,6 +167,33 @@ impl Run {
 
     pub fn health(&self) -> Health {
         lock(&self.shared.health).clone()
+    }
+
+    /// Le dice dónde está la tarjeta o, sin nada, que quite lo que haya pintado
+    pub fn backdrop(&self, frame: Option<Value>) -> Painted {
+        // Sin soltarlo: podría contestar antes de que quede apuntado que se le ha hablado
+        let mut painting = lock(&self.shared.painting);
+        let refused = painting.frame.as_ref().is_some_and(|f| f["captured"] == true) && !painting.there && painting.captured == Some(false);
+        painting.asked = true;
+        if frame.is_none() {
+            painting.seen = None;
+        }
+        let sent = self.shared.say(painting.frame.insert(frame.unwrap_or_else(|| json!({ "type": "backdrop", "hwnd": 0, "pieces": [] }))));
+        Painted { ready: sent && painting.seen.is_some_and(|at| at.elapsed() < SEEN), refused }
+    }
+
+    /// Le repite lo último, con la tarjeta dentro o fuera de las capturas. Lo que devuelve espera a que diga
+    /// que lo suyo también.
+    pub fn captured(&self, yes: bool) -> Option<impl FnOnce() + 'static> {
+        let mut painting = lock(&self.shared.painting);
+        let frame = painting.frame.as_mut()?;
+        frame["captured"] = yes.into();
+        if !self.shared.say(frame) {
+            return None;
+        }
+        (painting.asked, painting.captured) = (true, None);
+        let shared = self.shared.clone();
+        Some(move || drop(shared.replied.wait_timeout_while(lock(&shared.painting), ASIDE, |now| now.captured != Some(yes))))
     }
 
     /// La tarjeta ha cambiado de idioma. Sigue abierto y no se le saluda otra vez: perdería lo que estuviera
@@ -235,15 +301,45 @@ fn live(spec: &Spec, hub: &Arc<Hub>, shared: &Arc<Shared>) -> Result<String, Str
         let log = spec.data.join("registro.txt");
         thread::spawn(move || complain(errors, &log))
     };
+    *lock(&shared.painting) = Painting::default();
+    let (over, ends) = channel::<()>();
+    let guard = spec.backdrop.then(|| {
+        let (shared, process) = (shared.clone(), process.clone());
+        thread::spawn(move || watch(&shared, &process, &ends))
+    });
     let ended = listen(spec, hub, shared, output);
+    drop(over);
+    let hung = guard.is_some_and(|guard| guard.join().unwrap_or_default());
+    *lock(&shared.painting) = Painting::default();
     lock(&shared.line).take();
     let _ = writer.join();
     let last = last.join().unwrap_or_default();
     Ok(match ended {
+        _ if hung => "Su programa ha dejado de contestar".into(),
         Err(why) => why,
         Ok(()) if !last.is_empty() => last,
         Ok(()) => "Su programa se ha cerrado sin decir por qué".into(),
     })
+}
+
+/// Un fondo colgado deja en la pantalla lo que haya pintado, y nadie más se lo puede quitar: se cierra, y se
+/// abre otra vez como si se hubiera caído. `true` si ha hecho falta.
+fn watch(shared: &Shared, process: &Process, ends: &Receiver<()>) -> bool {
+    let mut silent = 0;
+    while ends.recv_timeout(LOOK) == Err(RecvTimeoutError::Timeout) {
+        // Con la tarjeta delante casi siempre hay una pregunta recién hecha: lo que cuenta es que no llegue nada
+        let quiet = {
+            let mut painting = lock(&shared.painting);
+            let answered = std::mem::take(&mut painting.answered);
+            painting.there && painting.asked && !answered
+        };
+        silent = if quiet { silent + 1 } else { 0 };
+        if silent >= HUNG {
+            process.kill();
+            return true;
+        }
+    }
+    false
 }
 
 /// Le va escribiendo lo que es para él, y de paso da por vivo lo que cuenta
@@ -382,6 +478,13 @@ fn hear(spec: &Spec, hub: &Hub, shared: &Shared, news: &Map<String, Value>) {
     // Un nombre raro o larguísimo no llega a ninguna parte
     let named = |name: &str| Some(text(name)).filter(|id| (1..=200).contains(&id.len()) && !id.contains(char::is_control));
     let whole = |own: &str| format!("{}:{own}", spec.id);
+    if spec.backdrop && text("type") == "backdrop" {
+        let there = of("ready") == true;
+        let mut painting = lock(&shared.painting);
+        let frame = painting.frame.take();
+        *painting = Painting { seen: there.then(Instant::now), there, asked: false, answered: true, frame, captured: of("captured").as_bool() };
+        shared.replied.notify_all();
+    }
     if !spec.agent {
         return;
     }

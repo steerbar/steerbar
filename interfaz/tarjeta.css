@@ -61,6 +61,11 @@ svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-wi
 .tabs svg{flex:none;width:16px;height:16px}
 .look{flex:1;display:flex;align-items:center;gap:5px;height:100%;padding-left:12px;color:inherit}
 .tab .name{flex:1;padding-right:16px;overflow:hidden;white-space:nowrap;-webkit-mask:linear-gradient(90deg,#000 max(60%,100% - 16px),#0000);mask:linear-gradient(90deg,#000 max(60%,100% - 16px),#0000)}
+/* Con títulos cortos cada una mide lo que su nombre, y si son muchas se arriman a él (`edge`, en titulos.js) */
+.tabs.short .tab:not(.on){flex-basis:auto}
+.tabs.short .look>i:not(.mark){display:none}
+.tabs.many .look{padding-left:8px}
+.tabs.many .tab .name{padding-right:10px;-webkit-mask:linear-gradient(90deg,#000 calc(100% - 10px),#0000);mask:linear-gradient(90deg,#000 calc(100% - 10px),#0000)}
 #add,#others{flex:none;padding:0 9px}
 .away:not(.on){opacity:.6}
 /* On top of the end of the title: if it took up room, the row would jump on hover. With a very short name, the
@@ -68,7 +73,7 @@ svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-wi
    it */
 .name::before{content:'';display:block;width:28px;height:0}
 .shut{display:none;position:absolute;right:0;bottom:0;width:24px;height:100%;color:var(--dim)}
-.open :is(.tab:hover,.away) .name{-webkit-mask:linear-gradient(90deg,#000 calc(100% - 38px),#0000 calc(100% - 23px));mask:linear-gradient(90deg,#000 calc(100% - 38px),#0000 calc(100% - 23px))}
+.open .tabs :is(.tab:hover,.away) .name{-webkit-mask:linear-gradient(90deg,#000 calc(100% - 38px),#0000 calc(100% - 23px));mask:linear-gradient(90deg,#000 calc(100% - 38px),#0000 calc(100% - 23px))}
 .shut:hover{color:var(--bright)}
 .shut svg{width:12px;height:12px}
 .open .away .shut{display:block}

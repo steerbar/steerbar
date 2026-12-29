@@ -156,6 +156,18 @@ A CSS gradient or an image from your folder: `"top": "image:background.webp"`. I
 | `filament` | The strip of color at the foot of the bar and under the panel’s title | `none` |
 | `used` | The usage bar | `none` |
 
+## With a backdrop
+
+If the plugin also [paints behind the card](README.md#a-backdrop), each theme can say how much of its color stays while the backdrop is visible, with `veil`. It goes on its own, next to `name`:
+
+```json
+{ "id": "night", "name": "Aurora", "veil": 0.4, "values": { "surface": "#0a1020" } }
+```
+
+At 0, the backdrop is completely clear; at 1, it can’t be seen. If you don’t set it, it’s 0.2. The tabs and the panel, where the reply shows, get half as much again. Permission requests and questions always keep their full color, and so does the card if the agent has finished and you haven’t looked at it yet.
+
+You still need the colors: with the plugin turned off, the card shows them as they are. Steerbar only measures those. Whether it can also be read over the backdrop depends on what you paint: nothing light behind light text, nothing dark behind dark text.
+
 ## Always readable
 
 If two colors aren’t different enough, Steerbar doesn’t apply the theme and says which ones they are: for example, that `quiet` couldn’t be read on `surface`, because their contrast is 2.1 and it needs 3.0. It’s measured from 1 to 21, as in the accessibility standard.

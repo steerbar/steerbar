@@ -129,3 +129,16 @@
 .detail.skinned .legend i{border-radius:var(--dot-corner)}
 .detail.skinned .curve{border-radius:var(--curve-corner);background:var(--curve)}
 .detail.skinned .curve .area{opacity:.18}
+
+/* ---------- Con un plugin pintando detrás ---------- */
+/* Solo mientras él dice que se ve (fondo.js). Del color de cada pieza queda un velo, y los bordes y los dibujos son
+   cosa suya. Los permisos y las preguntas conservan el color entero: con él se ha comprobado que se leen. */
+.stage.skinned.backdrop{--thick:calc(var(--veil)*1.5)}
+.backdrop .core:not(.keep) .paper{opacity:var(--veil)}
+.backdrop .core:not(.keep) .paper i::after{border-color:transparent}
+.backdrop .paper i:first-child::before,.backdrop .foot::after,.backdrop .detail.skinned header::before{background:none}
+.backdrop .rail::after{background:rgb(from var(--surface) r g b/var(--veil));box-shadow:none}
+.backdrop .lower{background:rgb(from var(--bar) r g b/var(--veil));box-shadow:none}
+.backdrop>.detail.skinned:not(:has(.cmd,.acts,.option,.request-nav)){background:rgb(from var(--panel) r g b/var(--thick));box-shadow:none}
+.backdrop :is(.tab,#approvals,#others,#add){border-radius:var(--tab-corner);background:rgb(from var(--inactive) r g b/var(--thick));box-shadow:none}
+.backdrop .tab.on{background:rgb(from var(--tab) r g b/var(--veil))}

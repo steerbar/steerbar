@@ -216,7 +216,7 @@ function newTab(key) {
 function drawTabs() {
   const now = here(), all = tabsOf(app), list = fitting(all, now), rest = all.filter(t => !list.includes(t)).map(([, s]) => s), pending = separateRequests()
   // The row only moves if something its widths depend on changes
-  const row = JSON.stringify([app, now, preferences.width, rest.length > 0, pending.length > 0, list.map(([key, s]) => [key, s && called(s), s && alertOf(s)])])
+  const row = JSON.stringify([app, now, preferences.width, preferences.shortTitles, rest.length > 0, pending.length > 0, list.map(([key, s]) => [key, s && called(s), s && alertOf(s)])])
   const draw = () => layTabs(now, list, rest, pending)
   if (row === lastRow) draw(); else Move.row($('tabs'), draw, bye)
   lastRow = row
@@ -244,11 +244,15 @@ function layTabs(now, list, rest, pending) {
   // El título de la que miras ya sale en la tarjeta: con muchas, el sitio es para leer las otras
   const wide = [190, 190, 170, 136, 106][list.length] ?? 84
   const room = preferences.width - 30 - 42 - (rest.length ? 40 : 0) - (pending.length ? 48 : 0) - Math.max(0, list.length - 1) * 32
-  $('tabs').style.setProperty('--wide', Math.max(32, Math.min(wide, room)) + 'px')
+  const most = Math.max(32, Math.min(wide, room))
+  $('tabs').style.setProperty('--wide', most + 'px')
+  $('tabs').classList.toggle('short', preferences.shortTitles)
+  $('tabs').classList.toggle('many', preferences.shortTitles && crowded(list))
+  const names = tabNames(list, now, room + 6 + Math.max(0, list.length - 1) * 30, most)
   const past = e => { while (e.classList.contains('tab-gap')) e = e.nextElementSibling; return e }      // the gap left by one that is leaving
   let next = past($('tabs').firstElementChild)
   for (const [key, s] of list) {
-    const id = app + key, on = key === now, title = s ? called(s) : tr('tabs.new'), look = on || !s ? '' : alertOf(s)
+    const id = app + key, on = key === now, title = s ? called(s) : tr('tabs.new'), name = names.get(key), look = on || !s ? '' : alertOf(s)
     if (!strip.has(id)) strip.set(id, newTab(key))
     const tab = strip.get(id)
     closingTabs.delete(tab)
@@ -259,8 +263,9 @@ function layTabs(now, list, rest, pending) {
     tab.lastElementChild.title = tab.lastElementChild.ariaLabel = tr('tabs.remove')
     const more = s && tr(shell && APPS[app].own ? 'hint.tab' : 'hint.more')
     tab.firstChild.title = [on ? tr('tabs.switch') : s ? title + ' · ' + statusOf(s)[0] : title, more].filter(Boolean).join('\n')
-    once('tab' + id, [title, look], () => {
-      tab.querySelector('.name').textContent = title
+    once('tab' + id, [title, name, look], () => {
+      tab.firstChild.ariaLabel = title
+      tab.querySelector('.name').textContent = name
       tab.querySelector('.look>i').className = look && 'mark ' + look
     })
   }

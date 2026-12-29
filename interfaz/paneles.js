@@ -209,12 +209,12 @@ const panels = {
   },
   final: {
     title: () => (shown(app)?.status === 'idle' ? tr('nav.answer') : tr('answer.live')),
-    data: () => { const s = shown(app); return [s?.id, s?.status, s?.status === 'idle' ? s.final?.text : s?.text] },
+    data: () => { const s = shown(app); return [s?.id, s?.status, s?.status === 'idle' ? s.final?.text : s?.text, unread(s)] },
     draw() {
       const s = shown(app), text = s?.status === 'idle' ? s.final?.text || s.text : s?.text
       const body = el('div', text ? 'words' : 'muted', text ? null : tr('answer.empty'))
       if (text) body.append(rich(text))
-      return [body]
+      return [...wrong(unread(s)), body]
     },
     follow: () => shown(app)?.status !== 'idle',      // en vivo sigue el final; una respuesta acabada se abre por el principio
   },
@@ -225,7 +225,7 @@ const panels = {
     },
     data: () => {
       const s = sessions.get(result.session)
-      return [result.queue, called(s), s.terminal, resultText(s) || silence(s), resultAway(), lastWork(s), results().length]
+      return [result.queue, called(s), s.terminal, resultText(s) || silence(s), resultAway(), lastWork(s), results().length, unread(s)]
     },
     draw() {
       const s = sessions.get(result.session), text = resultText(s), name = called(s)
@@ -254,7 +254,7 @@ const panels = {
       actions.append(button(tr('common.close'), 'link quiet', () => openPanel('')))
       if (shell && APPS[appOf(s)].own) actions.append(button(tr(s.terminal ? 'answer.terminal' : 'answer.open'), 'link main', () => showAgent(appOf(s), s)))
       if (text) actions.append(copier(text, body))
-      return [top, ...(did.length ? [workList(did)] : []), body, more, actions]
+      return [top, ...wrong(unread(s)), ...(did.length ? [workList(did)] : []), body, more, actions]
     },
   },
   step: {

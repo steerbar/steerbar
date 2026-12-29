@@ -213,15 +213,10 @@ mod win {
                 return cancelled();
             }
             let thumb = rect.preview().ok_or("Selecciona una zona más pequeña.")?;
-            let visible = place.desktop.visible();
-            if visible {
-                place.desktop.hide();
-            }
-            DwmFlush();
-            let copied = copy(hwnd, rect, thumb, released);
-            if visible {
-                place.desktop.show();
-            }
+            let copied = place.unseen(|| {
+                DwmFlush();
+                copy(hwnd, rect, thumb, released)
+            });
             drop(curtain);
             copied.map(|mut detail| {
                 detail["readyMs"] = ready_ms.into();

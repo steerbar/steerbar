@@ -16,6 +16,8 @@ for (const name of ['log', 'info', 'debug']) console[name] = console.error
 
 /** Lo que se espera a que un mensaje se dé por entregado si tu función sigue trabajando con él */
 const LONG = 1500
+/** Sin noticias de la tarjeta durante este rato, lo que hayas pintado detrás se queda solo en la pantalla */
+const LEASE = 3000
 /** Si tu programa se vuelve a abrir, lo que pida no puede llamarse como algo que ya pidió antes */
 const RUN = randomBytes(4).toString('hex')
 const tell = news => process.stdout.write(JSON.stringify(news) + '\n')
@@ -41,6 +43,9 @@ class Steerbar {
   #asked = new Map()
   #ears = new Map()
   #count = 0
+  #frame = null
+  #painted = Promise.resolve()
+  #lease
 
   /** Lo que hacen los demás agentes, si tu plugin escucha. Cada una es un `State` con `id`, `app`, `online`, `turn` y `text`. */
   sessions = new Map()
@@ -134,6 +139,10 @@ class Steerbar {
    *
    * De la tarjeta: `language` (idioma), si la persona lo cambia. Lo que ya habías contado sigue como estaba
    * hasta que lo vuelvas a contar.
+   *
+   * Si tu plugin pinta detrás de ella: `backdrop` {hwnd, pid, skin, captured, pieces}, dónde está cada pieza. Coloca
+   * lo tuyo, haz que salga en las capturas solo si `captured` es `true`, y devuelve `true` si ya se ve. Sin piezas,
+   * quítalo todo.
    */
   on(what, ear) {
     this.#ears.set(what, [...this.#ears.get(what) ?? [], ear])
@@ -165,11 +174,28 @@ class Steerbar {
     }
   }
 
+  /** De una en una, y siempre la última: las que lleguen mientras tanto ya no son verdad */
+  #paint(frame) {
+    const next = !this.#frame
+    this.#frame = frame
+    clearTimeout(this.#lease)
+    if (frame.pieces.length) this.#lease = setTimeout(() => this.#paint({ hwnd: 0, pieces: [] }), LEASE)
+    if (!next) return
+    this.#painted = this.#painted.then(async () => {
+      const now = this.#frame
+      let ready = false
+      this.#frame = null
+      try { ready = !!await this.#ears.get('backdrop')?.[0](now) } catch (e) { console.error(e) }
+      tell({ type: 'backdrop', ready, captured: !!now.captured })
+    })
+  }
+
   /** @internal */
   hear(news) {
     switch (news.type) {
       case 'message': case 'new': this.#deliver(news); break
       case 'language': this.#emit('language', this.language = news.language); break
+      case 'backdrop': this.#paint(news); break
       case 'answer': {
         const done = this.#asked.get(news.request)
         this.#asked.delete(news.request)

@@ -1,0 +1,36 @@
+# Lo de `src` es una copia sin tocar de github.com/bgub/pokka (rust/pokka-core), en el cambio
+# f809e995c78f2793d782d04bb990fac492c8c2ec. Para ponerla al día, se copia entera otra vez. No lleva
+# `wgpu_backend` ni `metal_backend`, que son para otras tarjetas gráficas y aquí no se compilan.
+# Las dos tablas de `data` están vacías: son cómo se lee el chino y el cantonés, ocupan un mega dentro del
+# programa y Steerbar no ofrece esas voces.
+# Las ondas se hacen sin AVX ni SSE (`realfft`): son tan poca parte del cálculo que tarda lo mismo, y ahorra
+# más de medio mega.
+[package]
+name = "pokka-core"
+version = "1.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Portable pure-Rust CPU inference engine for Pokka TTS"
+repository = "https://github.com/bgub/pokka"
+
+[features]
+default = ["parallel"]
+parallel = []
+wgpu-gpu = []
+wgpu-web = []
+
+[dependencies]
+intone = "0.1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+half = "2"
+ndarray = "0.16"
+realfft = { version = "3", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+unicode-normalization = "0.1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "perf"] }
+unicode-script = "0.5.9"
+unicode-general-category = "1.1.0"
+
+[lints.rust]
+dead_code = "allow"

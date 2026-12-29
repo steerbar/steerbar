@@ -539,8 +539,10 @@ function render() {
   const write = result && s && s.id !== result.session ? tr('input.to', { name: clip(called(s), 14) }) : tr('input.write', { app: APPS[app].name })
   input.placeholder = talk.on ? (talk.ending ? tr('common.wait') : tr('input.listen')) : !takesText(top) ? (may(app, starting ? 'new' : 'write') ? write : tr('input.readOnly')) : top.type === 'question' ? tr('input.other') : top.request.kind === 'plan' ? tr('input.plan') : tr('input.deny')
   input.disabled = $('dictate').disabled = !open
+  $('dictate').hidden = !preferences.dictates
   drawTabs()
   renderPanel()
+  drawReading()
   Flow.afterRail(fold)
   const tone = top ? (top.type === 'question' ? 'ask' : 'wait') : none ? '' : $('foot').dataset.tone
   Flow.status(core, s?.id, tone, !!s?.online && !s.stale && kept && !offline)

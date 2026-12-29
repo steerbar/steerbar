@@ -37,7 +37,8 @@ pub enum News {
     /// Ha contestado a un permiso o a una pregunta. `answer` es `null` si no se le ha podido enseñar.
     Answer { session: String, request: String, answer: Value },
     /// Lo que hacen los demás agentes, para los plugins que escuchan. A cualquiera le llega así también
-    /// `{ "type": "language", "language": "en" }` si la persona cambia el idioma de la tarjeta.
+    /// `{ "type": "language", "language": "en" }` si la persona cambia el idioma de la tarjeta. Y al que pinta
+    /// detrás de ella, dónde está: `{ "type": "backdrop", "hwnd": …, "skin": "…", "captured": …, "pieces": […] }`.
     Heard(Value),
 }
 
@@ -173,6 +174,12 @@ impl Steerbar {
         self.tell(&json!({ "type": "usage", "limits": limits }));
     }
 
+    /// Si ya se ve lo que se pinta detrás de la tarjeta, y si sale en las capturas: tiene que ser lo que diga
+    /// `captured`. Se contesta así a cada línea `backdrop`; si no, a los dos segundos la tarjeta deja de transparentar.
+    pub fn backdrop(&mut self, ready: bool, captured: bool) {
+        self.tell(&json!({ "type": "backdrop", "ready": ready, "captured": captured }));
+    }
+
     /// Cómo ha acabado un mensaje: `delivered` si le ha llegado o `refused`, con el porqué
     pub fn result(&mut self, session: &str, id: &str, status: &str, reason: &str) {
         self.tell(&json!({ "type": "result", "session": session, "id": id, "status": status, "reason": reason }));
@@ -232,14 +239,16 @@ mod tests {
     }
 
     #[test]
-    fn las_capturas_y_el_uso_van_como_los_espera_la_app() {
+    fn las_capturas_el_uso_y_el_fondo_van_como_los_espera_la_app() {
         let paper = Paper::default();
         let mut steerbar = Steerbar::to(paper.clone(), &Value::Null);
         steerbar.image("1", "i1", "image/png", "Captura", b"hola");
         steerbar.usage(json!([{ "kind": "five_hour", "percentUsed": 40 }]));
+        steerbar.backdrop(true, false);
         assert_eq!(paper.take(), [
             json!({ "type": "image", "session": "1", "id": "i1", "mime": "image/png", "tool": "Captura", "data": "aG9sYQ==" }),
             json!({ "type": "usage", "limits": [{ "kind": "five_hour", "percentUsed": 40 }] }),
+            json!({ "type": "backdrop", "ready": true, "captured": false }),
         ]);
     }
 

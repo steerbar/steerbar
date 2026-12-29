@@ -10,6 +10,7 @@ mod link;
 mod log;
 mod pictures;
 mod plugin;
+mod reader;
 mod score;
 mod terminal;
 mod titles;
@@ -27,10 +28,11 @@ use tokio::net::TcpListener;
 pub use log::note;
 pub use voice::curl;
 
-/// El mismo programa hace también otros papeles, si se lo piden al abrirlo: el dictado, los avisos
-/// de permiso de ChatGPT y desconectarse de todo al desinstalarlo. Devuelve si era eso, y entonces ya ha terminado.
+/// El mismo programa hace también otros papeles, si se lo piden al abrirlo: el dictado, la lectura en voz alta,
+/// los avisos de permiso de ChatGPT y desconectarse de todo al desinstalarlo. Devuelve si era eso, y entonces ya
+/// ha terminado.
 pub fn side_job() -> bool {
-    voice::dictate() || chatgpt::hook::permission() || leave()
+    voice::dictate() || reader::read_aloud() || chatgpt::hook::permission() || leave()
 }
 
 /// Lo llama el desinstalador: Claude y ChatGPT se quedan como estaban antes de conocer a Steerbar
@@ -64,8 +66,8 @@ impl Server {
         let hub = Arc::new(hub::Hub::default());
         agents::load(&hub, &link::dir(), shell.is_some());
         let addons = addons::Addons::new(hub.clone(), link::dir());
-        let voice = voice::Voice::new(hub.teller());
-        let app = Arc::new(web::App { hub, addons, voice, port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() });
+        let (voice, reader) = (voice::Voice::new(hub.teller()), reader::Reader::new(hub.teller()));
+        let app = Arc::new(web::App { hub, addons, voice, reader, port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() });
         let url = format!("http://127.0.0.1:{port}/#{}", app.ui_token);
         Ok(Self { url, app, listener })
     }
@@ -73,7 +75,13 @@ impl Server {
     /// Dice si Steerbar se puede cerrar un momento sin dejar a nadie esperando una respuesta
     pub fn idle(&self) -> impl Fn() -> bool + Send + 'static {
         let app = self.app.clone();
-        move || app.hub.is_idle() && app.voice.is_idle()
+        move || app.hub.is_idle() && app.voice.is_idle() && app.reader.is_idle()
+    }
+
+    /// Para contar si la tarjeta sale en las capturas de pantalla. Al volver ya va igual lo que pinte detrás un plugin.
+    pub fn captured(&self) -> impl Fn(bool) + Send + Sync + 'static {
+        let app = self.app.clone();
+        move |yes| app.addons.captured(yes)
     }
 
     /// Atiende hasta que el programa se cierra

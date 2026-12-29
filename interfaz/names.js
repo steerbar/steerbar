@@ -58,6 +58,21 @@ function brief(tool, i = {}, active = false) {
 }
 const doing = (tool, i) => brief(tool, i, true)
 
+/* El dibujo de la cara mientras la usa (gestos.js). Leer no lleva: ya lo hace ella con los ojos. */
+const ART = {
+  Read: '', Grep: 'search', Glob: 'search', WebSearch: 'search', WebFetch: 'web',
+  Write: 'edit', Edit: 'edit', NotebookEdit: 'edit', Bash: 'command', PowerShell: 'command', Agent: 'team', Task: 'team',
+  view_image: '', find: 'search', app_ax_find: 'search', wait_agent: 'team', generate_image: 'other',
+}
+function artOf({ name, input }) {
+  if (Object.hasOwn(ART, name)) return ART[name]
+  const m = mcp(name)
+  if (!m || Object.hasOwn(DIALOGS, m[2])) return 'other'
+  if (input?.url) return 'web'
+  // Las demás con nombre propio son del ratón, el teclado o el navegador
+  return Object.hasOwn(ART, m[2]) ? ART[m[2]] : Object.hasOwn(NAMES, m[2]) ? 'click' : 'other'
+}
+
 /* Qué pide. Cabe en una línea, y debajo va el comando o el archivo entero */
 const ASKS = {
   Bash: 'ask.command', PowerShell: 'ask.command',

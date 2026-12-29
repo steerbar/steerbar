@@ -15,9 +15,10 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url))
-const PLUGINS = ['hermes', 'pi', 'apariencias']
+// El motor de HyperGlass Live solo existe para Windows
+const PLUGINS = ['hermes', 'pi', 'apariencias', ...(process.platform === 'win32' ? ['hyperglass-live'] : [])]
 const EXE = process.platform === 'win32' ? '.exe' : ''
-const DE_CASA = new Set(['src', 'target', 'Cargo.toml'])
+const DE_CASA = new Set(['src', 'target', 'Cargo.toml', 'Cargo.lock'])
 const PIEZAS = ['.mjs', '.py']
 
 /** Los de ejemplo. Su copia de la pieza de `kit` se pone aquí para no tenerla repetida en el proyecto. */
@@ -32,16 +33,24 @@ export function ejemplos(destino) {
   return todos
 }
 
+/** Compila lo que haya en una carpeta y dice dónde ha quedado */
+function compilar(cwd, rapido) {
+  const cargo = (...ordenes) => execFileSync('cargo', ordenes, { cwd, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 26 }).toString()
+  cargo('build', '--quiet', '--locked', ...(rapido ? [] : ['--release']))
+  return path.join(JSON.parse(cargo('metadata', '--no-deps', '--format-version', '1')).target_directory, rapido ? 'debug' : 'release')
+}
+
 export function juntar(destino, { rapido = false } = {}) {
-  const cargo = (...ordenes) => execFileSync('cargo', ordenes, { cwd: AQUI, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 26 }).toString()
-  cargo('build', '--quiet', ...(rapido ? [] : ['--release']))
-  const hecho = path.join(JSON.parse(cargo('metadata', '--no-deps', '--format-version', '1')).target_directory, rapido ? 'debug' : 'release')
+  const juntos = compilar(AQUI, rapido)
   for (const id of PLUGINS) {
     const de = path.join(AQUI, id), a = path.join(destino, id)
     fs.rmSync(a, { recursive: true, force: true })
     fs.mkdirSync(a, { recursive: true })
     for (const nombre of fs.readdirSync(de)) if (!DE_CASA.has(nombre)) fs.cpSync(path.join(de, nombre), path.join(a, nombre), { recursive: true })
-    if (fs.existsSync(path.join(de, 'Cargo.toml'))) fs.copyFileSync(path.join(hecho, id + EXE), path.join(a, id + EXE))
+    if (!fs.existsSync(path.join(de, 'Cargo.toml'))) continue
+    // El que va aparte de los demás es el que lleva su propia lista de versiones
+    const hecho = fs.existsSync(path.join(de, 'Cargo.lock')) ? compilar(de, rapido) : juntos
+    fs.copyFileSync(path.join(hecho, id + EXE), path.join(a, id + EXE))
   }
   return PLUGINS
 }
@@ -59,8 +68,9 @@ function instalar(listos) {
       console.log(`${id}: no se ha podido copiar (${e.code}). Si está encendido, apágalo en Steerbar y vuelve a probar.`)
       continue
     }
-    // Sin huella: Steerbar apunta la que tenga al abrirse. Solo la primera vez, que es cuando se instala
-    if (nuevo && fs.existsSync(path.join(listos, id, id + EXE))) guardado.on[id] ??= ''
+    // Los agentes, encendidos y sin huella: Steerbar apunta la que tengan al abrirse. Solo la primera vez, que es
+    // cuando se instalan
+    if (nuevo && JSON.parse(fs.readFileSync(path.join(listos, id, 'steerbar.json'), 'utf8')).agent) guardado.on[id] ??= ''
     console.log(`${id}: ${nuevo ? 'puesto' : 'cambiado'}`)
   }
   fs.writeFileSync(ajustes, JSON.stringify(guardado, null, 2))

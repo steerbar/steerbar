@@ -5,7 +5,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -16,13 +16,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tar::Archive;
 
-struct Part {
-    url: &'static str,
-    size: u64,
+pub struct Part {
+    pub url: &'static str,
+    pub size: u64,
     /// Its size once unpacked
-    disk: u64,
-    sha256: &'static str,
-    files: &'static [&'static str],
+    pub disk: u64,
+    pub sha256: &'static str,
+    pub files: &'static [&'static str],
 }
 
 /// One of the models to choose from. Adding another only takes a row: the card gets the languages, the sizes
@@ -286,15 +286,15 @@ fn unmark(part: &Path) -> io::Result<()> {
     gone(fs::remove_file(part.join(DONE)))
 }
 
-fn erase(dir: &Path) -> io::Result<()> {
+pub fn erase(dir: &Path) -> io::Result<()> {
     gone(fs::remove_dir_all(dir))
 }
 
-fn gone(done: io::Result<()>) -> io::Result<()> {
+pub fn gone(done: io::Result<()>) -> io::Result<()> {
     done.or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }
 
-fn explain(e: io::Error) -> String {
+pub fn explain(e: io::Error) -> String {
     if e.kind() == io::ErrorKind::StorageFull { "No queda sitio en el disco.".into() } else { format!("No se ha podido guardar: {e}") }
 }
 
@@ -314,7 +314,7 @@ pub fn system(name: &str) -> Command {
 }
 
 /// Si se deja de esperar, la descarga no se queda sola
-struct Running(Child);
+pub struct Running(pub Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -323,7 +323,7 @@ impl Drop for Running {
     }
 }
 
-fn fetch(part: &Part, to: &Path, stop: &AtomicBool, tell: impl Fn(u64)) -> Result<(), String> {
+pub fn fetch(part: &Part, to: &Path, stop: &AtomicBool, tell: impl Fn(u64)) -> Result<(), String> {
     // El editor puede sustituir el modelo bajo la misma URL. Mezclar una parte antigua
     // con el final nuevo da el tamaño esperado, pero nunca la huella correcta.
     let attempts = if fs::metadata(to).is_ok_and(|m| m.len() > 0) { 2 } else { 1 };
@@ -334,7 +334,13 @@ fn fetch(part: &Part, to: &Path, stop: &AtomicBool, tell: impl Fn(u64)) -> Resul
         }
         fs::remove_file(to).map_err(explain)?;
     }
-    Err("El archivo de voz no coincide con la versión verificada. Comprueba si hay una actualización de Steerbar.".into())
+    Err(WRONG.into())
+}
+
+pub const WRONG: &str = "El archivo de voz no coincide con la versión verificada. Comprueba si hay una actualización de Steerbar.";
+
+pub fn cut_short(status: ExitStatus) -> String {
+    format!("La descarga de voz se ha cortado (curl {}). Vuelve a intentarlo para continuar.", status.code().unwrap_or(-1))
 }
 
 fn verified(part: &Part, to: &Path, stop: &AtomicBool, tell: impl Fn(u64)) -> Result<bool, String> {
@@ -371,16 +377,17 @@ fn verified(part: &Part, to: &Path, stop: &AtomicBool, tell: impl Fn(u64)) -> Re
             return Ok(false);
         }
         if got() < part.size {
-            return if ended.success() {
-                Ok(false)
-            } else {
-                Err(format!("La descarga de voz se ha cortado (curl {}). Vuelve a intentarlo para continuar.", ended.code().unwrap_or(-1)))
-            };
+            return if ended.success() { Ok(false) } else { Err(cut_short(ended)) };
         }
     }
+    is_whole(to, part.size, part.sha256).map_err(explain)
+}
+
+/// Si un archivo es, byte a byte, el que se probó
+pub fn is_whole(file: &Path, size: u64, sha256: &str) -> io::Result<bool> {
     let mut hash = Sha256::new();
-    let copied = File::open(to).and_then(|mut file| io::copy(&mut file, &mut hash));
-    Ok(copied.map_err(explain)? == part.size && hex(&hash.finalize()) == part.sha256)
+    let read = io::copy(&mut File::open(file)?, &mut hash)?;
+    Ok(read == size && hex(&hash.finalize()) == sha256)
 }
 
 fn hex(bytes: &[u8]) -> String {

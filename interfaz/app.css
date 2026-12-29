@@ -57,7 +57,12 @@
 .stage.closed.open #face svg{width:24px;height:24px}
 .stage.closed.open #face::after{transform:translate(8px,-16px);width:8px;height:8px}
 .stage.closed:not(.open) .apps,.stage.closed .rail>button:not(#face){display:none}
-.stage:not(.open) .apps>button:not(.on),.stage:not(.open) .rail>button:not(#face){display:none}
+.stage:not(.open) .apps>button:not(.on),.stage:not(.open) .rail>button:not(#face,#hush){display:none}
+
+/* Leer en voz alta: en la cabecera de la respuesta y, con otra cosa delante, en la barra */
+#speak{margin-left:auto}
+.stage :is(#speak.on,#hush){color:var(--coral)}
+:is(#speak.on,#hush) svg{fill:currentColor}
 
 /* La respuesta se lee en una isla aparte. La fila para escribir queda después,
    para que acercar el ratón al texto no lo desplace. */
@@ -181,7 +186,7 @@ svg text{fill:currentColor;stroke:none;font:600 13px 'Segoe UI',system-ui,sans-s
   @keyframes knob-on{from{transform:none}}
   @keyframes knob-off{from{transform:translateX(14px)}}
   #settings:is(:hover,:focus-visible) svg{animation:draw-provider .62s ease-out}
-  .sheet{animation:unfold .16s ease-out}
+  .sheet.fresh{animation:unfold .16s ease-out}
   @keyframes unfold{from{opacity:0;translate:0 -4px}}
 }
 

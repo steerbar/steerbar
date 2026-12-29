@@ -80,7 +80,9 @@ const ability = (title, note, right) => entry(null, title, right, note, null, 'b
 const tick = on => { const s = icon('check'); s.classList.add('tick'); s.classList.toggle('on', on); return s }
 const later = () => el('span', 'later', tr('agents.notYet'))
 
-/* A row that shows its content below when clicked. On the right, its switch or whatever `right` says. */
+/* A row that shows its content below when clicked. On the right, its switch or whatever `right` says. It is also
+   redrawn from scratch, so it remembers which one was open: only a new one unfolds. */
+let unfolded = ''
 function folder(id, sign, title, note, { on, flip, right, busy, alert }, draw) {
   const open = setting.sheet === id, box = el('div', 'folder' + (flip ? '' : ' plain'))
   const head = entry(sign, title, right, note, () => {
@@ -100,8 +102,12 @@ function folder(id, sign, title, note, { on, flip, right, busy, alert }, draw) {
     b.append(knob('on-' + id, on))
     box.append(b)
   }
-  if (!open) return [box]
-  const sheet = el('div', 'sheet')
+  if (!open) {
+    if (unfolded === id) unfolded = ''
+    return [box]
+  }
+  const sheet = el('div', unfolded === id ? 'sheet' : 'sheet fresh')
+  unfolded = id
   sheet.dataset.sheet = id
   sheet.append(...draw())
   return [box, sheet]
@@ -113,7 +119,13 @@ function reveal(id) {
   const view = scroll.getBoundingClientRect(), row = sheet.previousElementSibling.getBoundingClientRect()
   scroll.scrollTop += clamp(sheet.getBoundingClientRect().bottom + 10 - view.bottom, 0, Math.max(0, row.top - view.top))
 }
-const goBack = to => { const b = button(tr('common.back'), 'link back', () => openSettings(setting.section, to)); b.prepend(icon('next')); return b }
+/* Turning a row on shows what it has inside, and turning it off puts it away */
+function showSheet(id, on) {
+  setting.sheet = on ? id : setting.sheet === id ? '' : setting.sheet
+  refresh()
+  if (on) requestAnimationFrame(() => reveal(id))
+}
+const goBack = (to, page) => { const b = button(tr('common.back'), 'link back', () => openSettings(setting.section, to, page)); b.prepend(icon('next')); return b }
 const wrong = reason => reason ? [el('p', 'hint error', reason)] : []
 
 /* ---------- Agents ---------- */
@@ -128,10 +140,8 @@ async function followAgent(id, on) {
   turning = ''
   if (r.ok) setHouse(r)
   else pluginError = tr('connection.error', { reason: r.reason })
-  // Turning it on shows what it allows and what else can be enabled
-  if (r.ok) setting.sheet = on ? id : setting.sheet === id ? '' : setting.sheet
-  refresh()
-  if (r.ok && on) requestAnimationFrame(() => reveal(id))
+  if (r.ok) showSheet(id, on)
+  else refresh()
 }
 
 const isFound = id => id === 'claude' ? !!devices?.claude || terminal || plugin !== 'missing' : !!devices?.chatgpt || gpt.hooks !== 'none'
@@ -207,9 +217,10 @@ SECTIONS.agents = {
 
 SECTIONS.look = {
   open: () => lookForPlugins(),
-  data: () => [addons.all.map(x => [x.id, x.skins]), addons.chosen, !!addons.skin, addonError, preferences.width, fixedPosition],
+  data: () => [addons.all.map(x => [x.id, x.skins, x.backdrop && [x.on, x.state, x.changed]]), Backdrop.refused(), addons.chosen, !!addons.skin, addonError, preferences.width, preferences.shortTitles, fixedPosition],
   draw: () => [
-    ...skinChoices(), ...wrong(addonError),
+    ...skinChoices(), ...notPainting(), ...wrong(addonError),
+    option('shortTitles', tr('look.short'), tr('look.shortHint'), preferences.shortTitles, () => { preferences.shortTitles = !preferences.shortTitles; saveView() }),
     el('h3', '', tr('setup.size')), sizeChoices(),
     el('p', 'hint', fixedPosition ? tr('options.fixed') : tr('options.resize')),
   ],

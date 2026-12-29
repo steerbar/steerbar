@@ -1,0 +1,23 @@
+{
+  "id": "noche",
+  "name": "Aurora",
+  "description": "Noche cerrada, con luces verdes y violetas.",
+  "translations": { "en": { "description": "A dark night with green and violet lights." } },
+  "veil": 0.4,
+  "values": {
+    "surface": "#0a1020",
+    "raised": "#182338",
+    "button": "#263450",
+    "rule": "#26334d",
+    "inactive": "#131c2f",
+    "select": "#2c3f60",
+
+    "primary": "#eef4ff",
+    "secondary": "#c9d6ea",
+    "quiet": "#a9b9d2",
+
+    "tab-line": "#7af0c4",
+    "curve": "linear-gradient(160deg,#7af0c414,#a88bff14)",
+    "filament": "linear-gradient(90deg,transparent,#7af0c4,#a88bff,transparent)"
+  }
+}

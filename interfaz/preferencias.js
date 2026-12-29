@@ -1,9 +1,11 @@
 'use strict'
 /* Steerbar · lo que elige la persona
    Se guarda en este ordenador. Los títulos originales de los agentes se conservan. */
-/* `welcomed` es falso mientras no se terminen los primeros pasos */
-const preferences = { aliases: new Map(), width: 330, welcomed: true, language: 'auto' }
-let devices = null, settingsLoaded = false, writingSettings = Promise.resolve(), settingError = ''
+/* `welcomed` es falso mientras no se terminen los primeros pasos. `dictates` y `reads` son los dos interruptores de
+   Voz. De leer: con qué voz (vacío, la del idioma de la tarjeta), si lleva el efecto Núcleo y qué lee sin pedírselo,
+   la respuesta (`aloud`) y lo que va contando mientras trabaja (`steps`). */
+const preferences = { aliases: new Map(), width: 330, welcomed: true, language: 'auto', shortTitles: true, dictates: true, reads: true, voice: '', tuned: true, aloud: true, steps: true }
+let devices = null, settingsLoaded = false, restoring = Promise.resolve(), writingSettings = Promise.resolve(), settingError = ''
 const sessionRef = s => JSON.stringify([APPS[appOf(s)].id, s.id])
 const originalName = s => s.name || s.title || s.project || APPS[appOf(s)].name
 function saveView() {
@@ -29,6 +31,7 @@ async function restoreView() {
   if (v && typeof v === 'object') {
     if (Array.isArray(v.aliases)) preferences.aliases = new Map(v.aliases.filter(x => Array.isArray(x) && x.length === 2 && x.every(y => typeof y === 'string')))
     if (Number.isFinite(v.width)) resizeCard(v.width)
+    for (const key of ['shortTitles', 'dictates', 'reads', 'voice', 'tuned', 'aloud', 'steps']) if (typeof v[key] === typeof preferences[key]) preferences[key] = v[key]
   }
   // Quien ya la usaba antes de que los hubiera no los necesita
   preferences.welcomed = !!v && v.welcomed !== false

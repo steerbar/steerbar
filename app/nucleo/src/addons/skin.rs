@@ -155,6 +155,7 @@ struct Raw {
     values: Map<String, Value>,
     #[serde(default)]
     apps: BTreeMap<String, Map<String, Value>>,
+    veil: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +167,8 @@ pub struct Skin {
     /// Para todos los agentes, y lo que cambia en cada uno
     values: Map<String, Value>,
     apps: BTreeMap<String, Map<String, Value>>,
+    /// Cuánto queda del color de la tarjeta mientras su plugin pinta detrás
+    veil: f64,
 }
 
 /// La clara viene con Steerbar. Se elige como las de los plugins, y ninguno puede llamarse así.
@@ -189,6 +192,7 @@ fn check(raw: Raw, folder: &Path) -> Result<Skin, String> {
     if raw.id.is_empty() || raw.id.len() > 32 || !raw.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
         return Err("su «id» solo puede llevar minúsculas, números y guiones".into());
     }
+    let veil = between("veil", Some(raw.veil.unwrap_or(0.2)), 0.0, 1.0)?;
     let values = translate(&raw.values, folder)?;
     let mut apps = BTreeMap::new();
     for (app, own) in raw.apps.into_iter().take(40) {
@@ -211,7 +215,7 @@ fn check(raw: Raw, folder: &Path) -> Result<Skin, String> {
         }
     }
     let short = |text: &str, max| text.trim().chars().take(max).collect::<String>();
-    Ok(Skin { id: raw.id, name: short(&raw.name, 40), description: short(&raw.description, 200), translations: lines(raw.translations, 200), values, apps })
+    Ok(Skin { id: raw.id, name: short(&raw.name, 40), description: short(&raw.description, 200), translations: lines(raw.translations, 200), values, apps, veil })
 }
 
 /// De lo que pone el archivo a lo que entiende la hoja de estilos
@@ -226,8 +230,7 @@ fn translate(from: &Map<String, Value>, folder: &Path) -> Result<Map<String, Val
             // Escrito siempre igual: lo que aquí se entiende y el navegador no, saldría sin color
             Color(_) => Value::from(css(value.as_str().and_then(parse).ok_or_else(wrong)?)),
             Pixels(_, least, most) | Number(_, least, most) => {
-                let n = value.as_f64().filter(|n| (*least..=*most).contains(n)).ok_or_else(|| format!("«{name}» tiene que estar entre {least} y {most}"))?;
-                Value::from(size(kind, n))
+                Value::from(size(kind, between(name, value.as_f64(), *least, *most)?))
             }
             Font(_) => Value::from(value.as_str().filter(|text| is_font(text)).ok_or_else(wrong)?),
             Paint(_) => match value.as_str().ok_or_else(wrong)?.strip_prefix("image:") {
@@ -241,6 +244,10 @@ fn translate(from: &Map<String, Value>, folder: &Path) -> Result<Map<String, Val
         all.insert(name.clone(), ready);
     }
     Ok(all)
+}
+
+fn between(name: &str, value: Option<f64>, least: f64, most: f64) -> Result<f64, String> {
+    value.filter(|n| (least..=most).contains(n)).ok_or_else(|| format!("«{name}» tiene que estar entre {least} y {most}"))
 }
 
 impl Skin {
@@ -258,9 +265,9 @@ impl Skin {
     /// Entera, para ponérsela
     pub fn full(&self) -> Value {
         let nobody = Map::new();
-        let apps: Map<String, Value> = self.apps.iter().map(|(app, own)| (app.clone(), resolved(own, &self.values))).collect();
+        let apps: Map<String, Value> = self.apps.iter().map(|(app, own)| (app.clone(), resolved(own, &self.values, self.veil))).collect();
         // Si solo cambia algunos agentes, los demás se quedan como siempre
-        let rest = if self.values.is_empty() && !self.apps.is_empty() { Value::Null } else { resolved(&nobody, &self.values) };
+        let rest = if self.values.is_empty() && !self.apps.is_empty() { Value::Null } else { resolved(&nobody, &self.values, self.veil) };
         json!({ "id": self.id, "rest": rest, "apps": apps })
     }
 }
@@ -270,7 +277,7 @@ fn size(kind: &Kind, n: f64) -> String {
 }
 
 /// Todos los valores, con lo que dice la apariencia y, si no dice nada, con lo de siempre
-fn resolved(own: &Map<String, Value>, base: &Map<String, Value>) -> Value {
+fn resolved(own: &Map<String, Value>, base: &Map<String, Value>, veil: f64) -> Value {
     let said = |name: &str| own.get(name).or_else(|| base.get(name)).cloned();
     let mut all: Map<String, Value> = VALUES.iter().map(|(name, kind)| {
         let usual = match kind {
@@ -289,6 +296,7 @@ fn resolved(own: &Map<String, Value>, base: &Map<String, Value>) -> Value {
     all.insert("solid".into(), format!("{:.2}", surface[3]).into());
     // Sobre una tarjeta clara, los colores de aviso se oscurecen para que se sigan leyendo
     all.insert("shade".into(), if light(title) < light(surface) { "45%" } else { "0%" }.into());
+    all.insert("veil".into(), format!("{veil:.2}").into());
     Value::Object(all)
 }
 
@@ -461,8 +469,17 @@ mod tests {
         assert_eq!((&all["control"], &all["used"]), (&json!("17px"), &json!("none")));
         assert_eq!((&all["brand"], &all["tab-text"]), (&json!("var(--own)"), &json!("var(--own)")), "sin decirlo, el color de cada agente");
         assert_eq!((&all["solid"], &all["shade"]), (&json!("1.00"), &json!("0%")));
-        assert_eq!(all.as_object().unwrap().len(), VALUES.len() + 2, "va todo, para que la tarjeta no tenga que saber lo de siempre");
+        assert_eq!(all.as_object().unwrap().len(), VALUES.len() + 3, "va todo, para que la tarjeta no tenga que saber lo de siempre");
         assert_eq!(skin(json!({ "surface": "rgb(13 13 15 / .93)" })).unwrap().full()["rest"]["solid"], "0.93");
+    }
+
+    #[test]
+    fn dice_cuanto_se_transparenta_si_su_plugin_pinta_detras() {
+        let with = |veil: Value| check(serde_json::from_value(json!({ "id": "x", "name": "X", "veil": veil, "apps": { "claude": {} }, "values": { "corner": 9 } })).unwrap(), Path::new("no-hay"));
+        let all = with(json!(0.35)).unwrap().full();
+        assert_eq!((&all["rest"]["veil"], &all["apps"]["claude"]["veil"]), (&json!("0.35"), &json!("0.35")));
+        assert_eq!(skin(json!({})).unwrap().full()["rest"]["veil"], "0.20", "si no lo dice");
+        assert!(with(json!(1.5)).unwrap_err().contains("entre 0 y 1"));
     }
 
     #[test]
@@ -474,7 +491,7 @@ mod tests {
     #[test]
     fn la_hoja_de_estilos_y_esta_lista_hablan_de_lo_mismo() {
         let sheet = include_str!("../../../../interfaz/skins.css");
-        for name in VALUES.iter().map(|(name, _)| *name).chain(["solid", "shade"]) {
+        for name in VALUES.iter().map(|(name, _)| *name).chain(["solid", "shade", "veil"]) {
             assert!(sheet.contains(&format!("var(--{name})")), "nadie usa «{name}»");
         }
         for ([r, g, b, _], name) in [(DEL, "del"), (INS, "ins")] {

@@ -55,10 +55,10 @@ function healthOf(x) {
   return x.state === 'on' ? ['done', tr('plugins.on')] : ['', tr('plugins.off')]
 }
 /* What it is, in two words */
-const kindOf = x => x.agent ? tr('plugins.isAgent') : x.listens ? tr('plugins.isListener') : x.run ? tr('plugins.isProgram') : tr('plugins.isTheme')
+const kindOf = x => tr('plugins.' + (x.agent ? 'isAgent' : x.listens ? 'isListener' : x.backdrop ? 'isBackdrop' : x.run ? 'isProgram' : 'isTheme'))
 
 function pluginIcon(x) {
-  if (!x.agent) return icon(x.run || !x.skins.length ? 'plugin' : 'skin')
+  if (!x.agent) return icon(x.skins.length && (x.backdrop || !x.run) ? 'skin' : 'plugin')
   return coloured(emblem({ ...x, icon: x.agent.icon }), x.agent.color || PLAIN)
 }
 const showPlugin = id => { addonError = ''; openSettings('plugins', id) }
@@ -83,7 +83,7 @@ function pluginSheet(x) {
     const can = { write: tr('plugins.write'), new: tr('plugins.create'), ask: tr('plugins.approve') }, all = (x.can ?? []).map(what => can[what])
     if (x.agent) rows.push(line(tr('plugins.add', { name: x.name }), all.length ? tr('plugins.can', { list: joined.format(all) }) : tr('plugins.readOnly')))
     if (x.listens) rows.push(line(tr('plugins.listens'), tr('plugins.listensHint')))
-    if (x.skins.length) rows.push(item(looks(x), tr('plugins.themeHint'), false, () => openSettings('look')))
+    if (x.skins.length) rows.push(item(looks(x), tr(x.backdrop ? 'plugins.backdropHint' : 'plugins.themeHint'), false, () => openSettings('look')))
     if (x.run) rows.push(line(tr('plugins.run'), tr('plugins.trust')), el('div', 'cmd', x.run))
     if (x.problem) rows.push(el('p', 'hint error', explain(x.problem)))
     if (x.changed) rows.push(el('p', 'hint', tr('plugins.review')), act(tr('plugins.accept'), 'wide', 'on'))
@@ -145,3 +145,12 @@ const skinNow = () => addons.skin ? addons.chosen : ''
 /* Las de casa y, después, las de los plugins */
 const skinChoices = () => [...houseSkins(), ...addons.all.flatMap(x => x.skins.map(s => [x.id + '/' + s.id, textOf(s, 'name'), textOf(s, 'description'), s.sample]))]
   .map(([id, name, note, sample]) => entry(swatch(sample), name, skinNow() === id && icon('check'), note, () => askAddons('skin', id), 'full'))
+
+/* La que está puesta es de un plugin que pinta detrás, y ahora no puede: por qué, y dónde se arregla */
+function notPainting() {
+  const x = addons.skin && pluginOf(addons.skin.plugin), name = x && textOf(x, 'name')
+  const say = (text, where, action) => [el('p', 'hint', text), button(where, 'link', action)]
+  if (!x?.backdrop || x.state === 'opening') return []
+  if (x.state !== 'on' || x.changed) return say(tr(x.on ? 'plugins.failed' : 'look.still', { name }), tr('plugins.view'), () => showPlugin(x.id))
+  return Backdrop.refused() ? say(tr('look.captured', { name }), tr('settings.general'), () => openSettings('general')) : []
+}

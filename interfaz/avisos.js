@@ -34,6 +34,7 @@ function foldAfter(n, ms) {
     const a = state.findIndex(st => st.notices.includes(n))
     if (a < 0) return
     if (opened && n.status !== 'delivered') return foldAfter(n, 2000)   // con el ratón encima lo estás leyendo
+    if (n.type === 'live' && beingRead(sessions.get(n.session))) return foldAfter(n, 1000)   // y si suena, escuchándolo
     if (topNotice(a)) return foldAfter(n, 6000)                         // lo tapa uno que espera respuesta
     dropNotices(a, x => x === n)
     refresh()
@@ -124,6 +125,7 @@ function leaveResult(defer = false) {
    on to the next one without closing this one. */
 function nextResult() {
   const last = result
+  hush(answerId(last.session, last.turn))
   leaveResult(true)
   last.queue = ++resultNumber
   refresh()
@@ -142,6 +144,7 @@ function presentResult() {
   drawn.panel = ''
   resultAt = performance.now()
   scroll.scrollTop = 0
+  greet(next)
 }
 
 /* The input writes to the conversation on screen, and the result may belong to another one: then its title

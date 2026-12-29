@@ -3,7 +3,7 @@
 
 mod engine;
 mod install;
-pub use install::{curl, system};
+pub use install::{Part, Running, WRONG, curl, cut_short, erase, explain, fetch, gone, is_whole, system};
 mod mic;
 mod tiny;
 mod worker;
@@ -36,9 +36,9 @@ trait Hears {
 const BUSY: &str = "El dictado está ocupado. Espera a que termine.";
 
 #[cfg(windows)]
-const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW
+pub const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW
 #[cfg(windows)]
-const AFTER_THE_GAME: u32 = 0x0000_4000; // BELOW_NORMAL_PRIORITY_CLASS
+pub const AFTER_THE_GAME: u32 = 0x0000_4000; // BELOW_NORMAL_PRIORITY_CLASS
 
 fn dir() -> PathBuf {
     data_dir().join("voz")

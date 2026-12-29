@@ -15,16 +15,16 @@ use crate::voice::curl;
 /// They all come together in the published release. Nothing is used unless it matches, byte for byte, what was
 /// checked when this version of Steerbar was built: when new ones are published, update the address, the size
 /// and the hash here.
-const PACK: &str = "https://github.com/steerbar/steerbar/releases/download/v1.0.2/Steerbar-plugins.zip";
-const SIZE: usize = 1_126_131;
-const SHA256: &str = "84f201ed1303cfefb8b0681cb248bd6251d886ff30f7e0f5053f80d6de1d4d05";
+const PACK: &str = "https://github.com/steerbar/steerbar/releases/download/v1.2.0/Steerbar-plugins.zip";
+const SIZE: usize = 1_565_102;
+const SHA256: &str = "a243bbe4e6d7e3f988070f0ea6d23f93e76c30f24a587c6b58dd72ca4f70969e";
 
 macro_rules! ours {
     ($($id:literal),*) => { [$(($id, include_str!(concat!("../../../../plugins/", $id, "/steerbar.json")))),*] };
 }
 
 /// What each one says about itself
-const OURS: [(&str, &str); 3] = ours!["hermes", "pi", "apariencias"];
+const OURS: [(&str, &str); 4] = ours!["hermes", "pi", "apariencias", "hyperglass-live"];
 
 /// The ones that can be added right now
 pub fn offers(is_here: impl Fn(&str) -> bool) -> Vec<Value> {
@@ -123,13 +123,14 @@ mod tests {
     fn offers_the_steerbar_ones_that_are_missing() {
         let ids = |all: &[Value]| all.iter().map(|one| one["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let all = offers(|_| false);
-        assert_eq!(ids(&all), ["hermes", "pi", "apariencias"]);
+        assert_eq!(ids(&all), ["hermes", "pi", "apariencias", "hyperglass-live"]);
         assert!(all.iter().all(|one| one["name"].is_string() && one["description"].is_string() && one["translations"]["en"]["description"].is_string()));
-        assert_eq!(all.iter().map(|one| one["agent"] == true).collect::<Vec<_>>(), [true, true, false]);
-        assert_eq!(ids(&offers(|id| id == "pi")), ["hermes", "apariencias"]);
-        // The theme works as it is; the other two are missing their program, which is built separately
-        let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/apariencias");
-        assert_eq!(Manifest::read(&themes).unwrap().id, "apariencias");
+        assert_eq!(all.iter().map(|one| one["agent"] == true).collect::<Vec<_>>(), [true, true, false, false]);
+        assert_eq!(ids(&offers(|id| id == "pi")), ["hermes", "apariencias", "hyperglass-live"]);
+        for (id, _) in OURS {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(id);
+            assert_eq!(Manifest::read(&folder).unwrap().id, id, "its folder is called the same");
+        }
     }
 
     #[test]

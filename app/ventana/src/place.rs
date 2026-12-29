@@ -80,6 +80,10 @@ pub struct Place {
     aside: AtomicBool,
     /// El usuario quiere que salga en sus capturas de pantalla
     captured: AtomicBool,
+    /// Se está copiando un recorte
+    snipping: AtomicBool,
+    /// Quien cambia si sale en las capturas, de uno en uno: tiene que quedar lo que diga el último
+    covering: Mutex<()>,
     gesture: AtomicBool,
     /// Mirar en internet si hay una versión nueva
     updates: AtomicBool,
@@ -90,18 +94,21 @@ pub struct Place {
     /// Le cuenta a la página lo que ella no ve: `mouse`, si tiene el ratón encima, porque cuando
     /// la atraviesa no le llega; y `front`, cuál de las aplicaciones que sigue tienes delante
     tell: Box<dyn Fn(&str, Value) + Send + Sync>,
+    /// Le cuenta al plugin que pinte detrás si la tarjeta sale en las capturas, y espera a que él haga lo mismo
+    behind: Box<dyn Fn(bool) + Send + Sync>,
 }
 
 impl Place {
-    pub fn new(window: &WebviewWindow, tell: impl Fn(&str, Value) + Send + Sync + 'static) -> tauri::Result<Self> {
+    pub fn new(window: &WebviewWindow, tell: impl Fn(&str, Value) + Send + Sync + 'static, behind: impl Fn(bool) + Send + Sync + 'static) -> tauri::Result<Self> {
         let captured = load::<Value>(SETTINGS).is_some_and(|s| s["captured"] == true);
         let gesture = load::<bool>(GESTURE).unwrap_or(cfg!(windows));
         let updates = load::<bool>(UPDATES).unwrap_or(true);
         let fixed = load::<bool>(FIXED).unwrap_or(false);
         // With a different width it wouldn't go back to the exact spot next to the edge
         let width = load::<Value>(PREFS).and_then(|p| p["width"].as_f64()).unwrap_or(330.0).clamp(294.0, 400.0) as u32;
-        let place = Self { desktop: Desktop::new(window)?, inner: Mutex::default(), aside: false.into(), captured: captured.into(), gesture: gesture.into(), updates: updates.into(), fixed: fixed.into(), reduced: false.into(), width: width.into(), follower: OnceLock::new(), tell: Box::new(tell) };
+        let place = Self { desktop: Desktop::new(window)?, inner: Mutex::default(), aside: false.into(), captured: captured.into(), snipping: false.into(), covering: Mutex::default(), gesture: gesture.into(), updates: updates.into(), fixed: fixed.into(), reduced: false.into(), width: width.into(), follower: OnceLock::new(), tell: Box::new(tell), behind: Box::new(behind) };
         place.desktop.capture(captured);
+        (place.behind)(captured);
         place.restore(window)?;
         Ok(place)
     }
@@ -142,7 +149,43 @@ impl Place {
             self.pass(&mut self.lock(), true);
             self.desktop.let_go();
         }
-        self.desktop.capture(self.is_captured() && !aside);
+        self.uncover();
+    }
+
+    /// Detrás de qué ventana puede pintar un plugin. Escondida, de ninguna; mientras se copia un recorte no cuenta,
+    /// porque vuelve enseguida.
+    pub fn backdrop_target(&self) -> isize {
+        if self.desktop.visible() || self.snipping.load(Ordering::SeqCst) { self.desktop.handle() } else { 0 }
+    }
+
+    /// Hace algo con la tarjeta escondida. Lo que un plugin pinte detrás es de otro programa, y sigue en la
+    /// pantalla: ese deja de salir en las capturas.
+    pub fn unseen<T>(&self, act: impl FnOnce() -> T) -> T {
+        if !self.desktop.visible() {
+            return act();
+        }
+        let snipping = |yes| {
+            self.snipping.store(yes, Ordering::SeqCst);
+            self.uncover();
+        };
+        snipping(true);
+        self.desktop.hide();
+        let done = act();
+        self.desktop.show();
+        snipping(false);
+        done
+    }
+
+    /// Sale en las capturas si el usuario quiere, menos en las que hace un agente y en los recortes de la tarjeta.
+    /// Al volver ya está hecho, también con lo que pinte detrás un plugin.
+    fn uncover(&self) {
+        let _turn = self.covering.lock().unwrap_or_else(|e| e.into_inner());
+        let yes = self.is_captured() && !self.aside.load(Ordering::SeqCst) && !self.snipping.load(Ordering::SeqCst);
+        let before = self.desktop.is_captured();
+        self.desktop.capture(yes);
+        if yes != before {
+            (self.behind)(yes);
+        }
     }
 
     pub fn is_captured(&self) -> bool {
@@ -197,7 +240,7 @@ impl Place {
     pub fn set_captured(&self, captured: bool) {
         self.captured.store(captured, Ordering::Relaxed);
         save(SETTINGS, &json!({ "captured": captured }));
-        self.desktop.capture(captured && !self.aside.load(Ordering::SeqCst));
+        self.uncover();
     }
 
     fn pass(&self, inner: &mut Inner, through: bool) {

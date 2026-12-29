@@ -100,7 +100,7 @@ function hello(m) {
   each(m.requests, openRequest)
   each(sessions.values(), s => { watchWaiting(s); watchDialogs(s); watchQuestions(s) })
   if (shell) arrive()      // donde estaba la tarjeta
-  restoreView()
+  restoring = restoreView()
   detectApps()
   refresh()
 }
@@ -130,6 +130,7 @@ function applySession(id, set, online, news) {
   watchDialogs(s)
   watchQuestions(s)
   watchLeft(s)
+  watchProgress(s)
 }
 
 function applyText(id, part, news) {
@@ -139,6 +140,7 @@ function applyText(id, part, news) {
   s.text = s.text.slice(0, part.at) + part.add
   s.textFrom = part.from
   if (news && part.add && !(s.status === 'idle' && s.turn?.end)) pop(appOf(s), { type: 'live', session: id }, reading(s.text.slice(s.textFrom)))
+  watchProgress(s, news)
 }
 
 /* Una sesión que ya no está se lleva lo suyo, menos el aviso de un mensaje que no ha llegado */

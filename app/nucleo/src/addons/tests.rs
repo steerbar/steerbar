@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::Shell;
+use crate::reader::Reader;
 use crate::voice::Voice;
 use crate::web::App;
 
@@ -28,12 +29,35 @@ fn plugin_de_mentira() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    if !is("eco") && !is("oye") && !is("idiomas") {
+    if !is("eco") && !is("oye") && !is("idiomas") && !is("fondo") && !is("mudo") && !is("sin-prisa") && !is("no-sale") {
         return;
     }
+    let (mut data, mut said) = (PathBuf::new(), None::<Instant>);
     for (count, line) in std::io::stdin().lock().lines().map_while(Result::ok).enumerate() {
         let news: Value = serde_json::from_str(&line).unwrap();
         match news["type"].as_str().unwrap() {
+            "hello" if is("fondo") => data = news["data"].as_str().unwrap().into(),
+            "backdrop" if is("fondo") => {
+                let mut lines = fs::OpenOptions::new().append(true).create(true).open(data.join("lineas.txt")).unwrap();
+                // Como quien está pintando: no lo atiende al momento
+                std::thread::sleep(Duration::from_millis(20));
+                writeln!(lines, "{line}").unwrap();
+                say(json!({ "type": "backdrop", "ready": news["hwnd"] != 0, "captured": news["captured"] == true }));
+            }
+            // El que mira la pantalla, en un Windows que no le deja apartar la tarjeta
+            "backdrop" if is("no-sale") => say(json!({ "type": "backdrop", "ready": news["captured"] != true, "captured": false })),
+            // Dice que se ve y no vuelve a contestar
+            "backdrop" if is("mudo") => {
+                say(json!({ "type": "backdrop", "ready": true }));
+                std::thread::sleep(Duration::from_secs(600));
+            }
+            // Dice que se ve cada poco, y no a cada línea que le llega
+            "backdrop" if is("sin-prisa") => {
+                if said.is_none_or(|at| at.elapsed() > Duration::from_millis(75)) {
+                    say(json!({ "type": "backdrop", "ready": true }));
+                    said = Some(Instant::now());
+                }
+            }
             // Qué línea es, qué dice, y quién la ha leído: si lo cerraran y lo volvieran a abrir, sería otro
             "hello" | "language" if is("idiomas") => {
                 say(json!({ "type": "session", "id": "1", "set": { "title": format!("{} {} {}", count + 1, news["type"].as_str().unwrap(), news["language"].as_str().unwrap()), "model": std::process::id().to_string() } }));
@@ -119,6 +143,142 @@ fn uno_nuevo_sale_apagado_y_no_se_abre() {
     assert_eq!(p.addons.state()["agents"], json!([]));
     std::thread::sleep(Duration::from_millis(100));
     assert!(!p.home.join("plugins-datos").exists(), "ni se ha preparado para abrirlo");
+}
+
+/// Lo mismo, con dos apariencias y permiso para pintar detrás de la tarjeta
+fn backdrop(name: &str, how: &str) -> Place {
+    let p = place(name, how);
+    let folder = p.home.join("plugins/eco");
+    let mut m = manifest(how);
+    m.as_object_mut().unwrap().remove("agent");
+    m["skins"] = json!(["luz.json", "sombra.json"]);
+    m["backdrop"] = true.into();
+    fs::write(folder.join("steerbar.json"), m.to_string()).unwrap();
+    for skin in ["luz", "sombra"] {
+        fs::write(folder.join(format!("{skin}.json")), json!({ "id": skin, "name": skin }).to_string()).unwrap();
+    }
+    p.addons.wish(&wish("skin", "eco/luz")).unwrap();
+    p
+}
+
+impl Place {
+    /// Lo que manda la tarjeta mientras lleva esa apariencia
+    fn painted(&self, chosen: &str) -> Painted {
+        let card = json!({ "part": "card", "x": 2, "y": 4, "width": 90, "height": 50, "radius": 8, "opacity": 1.0 });
+        self.addons.backdrop(&serde_json::from_value(json!({ "chosen": chosen, "pieces": [card] })).unwrap(), 123)
+    }
+
+    fn paints(&self, chosen: &str) -> bool {
+        self.painted(chosen).ready
+    }
+
+    /// Lo que le ha llegado al plugin
+    fn heard(&self) -> Vec<Value> {
+        fs::read_to_string(self.home.join("plugins-datos/eco/lineas.txt")).unwrap_or_default().lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    }
+}
+
+#[test]
+fn el_fondo_necesita_su_apariencia_su_huella_y_el_interruptor() {
+    let p = backdrop("fondo", "fondo");
+    assert!(!p.paints("eco/luz") && !p.home.join("plugins-datos").exists(), "apagado no se abre");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("recibe las medidas", |p| p.paints("eco/luz"));
+    let card = json!({ "part": "card", "x": 2, "y": 4, "width": 90, "height": 50, "radius": 8, "opacity": 1.0 });
+    assert_eq!(p.heard()[0], json!({ "type": "backdrop", "hwnd": 123, "pid": std::process::id(), "skin": "luz", "captured": false, "pieces": [card] }), "medidas, y nada más");
+    assert!(p.addons.state()["agents"].as_array().unwrap().is_empty());
+    assert!(!p.paints("otra/luz"));
+    p.addons.wish(&wish("skin", "")).unwrap();
+    assert!(!p.paints("eco/luz"));
+    p.addons.wish(&wish("skin", "eco/luz")).unwrap();
+    p.until("vuelve a pintar", |p| p.paints("eco/luz"));
+    fs::write(p.home.join("plugins/eco/luz.json"), r#"{"id":"luz","name":"Otro nombre"}"#).unwrap();
+    p.addons.wish(&wish("list", "")).unwrap();
+    assert!(!p.paints("eco/luz"), "su carpeta ha cambiado");
+    p.addons.wish(&wish("off", "eco")).unwrap();
+    assert!(!p.paints("eco/luz"));
+}
+
+#[test]
+fn el_fondo_se_quita_al_dejar_sus_apariencias_y_no_al_cambiar_entre_ellas() {
+    let p = backdrop("fondos", "fondo");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("pinta", |p| p.paints("eco/luz"));
+    p.addons.wish(&wish("skin", "eco/sombra")).unwrap();
+    assert!(p.paints("eco/sombra"), "sigue viéndose");
+    p.addons.wish(&wish("skin", "steerbar/clara")).unwrap();
+    p.until("se lo dicen", |p| p.heard().last().is_some_and(|line| line["hwnd"] == 0));
+    let heard = p.heard();
+    assert_eq!(heard.iter().filter(|line| line["hwnd"] == 0).count(), 1, "{heard:?}");
+    assert_eq!(heard[heard.len() - 2]["skin"], "sombra");
+}
+
+#[test]
+fn quien_pinta_detras_entra_y_sale_de_las_capturas_con_la_tarjeta() {
+    let p = backdrop("fondo-en-capturas", "fondo");
+    p.addons.captured(true);
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("pinta", |p| p.paints("eco/luz"));
+    let first = p.heard()[0].clone();
+    assert_eq!(first["captured"], true);
+
+    // Un agente va a mirar la pantalla: no se sigue hasta que él también se ha quitado
+    p.addons.captured(false);
+    let last = p.heard().pop().unwrap();
+    assert_eq!((&last["captured"], &last["pieces"], &last["hwnd"]), (&json!(false), &first["pieces"], &json!(123)), "lo mismo que la última vez, sin esperar a que la tarjeta se mueva");
+    assert_eq!(p.painted("eco/luz"), Painted { ready: true, refused: false }, "y se sigue viendo");
+
+    p.addons.captured(true);
+    p.until("vuelve a salir", |p| p.heard().last().unwrap()["captured"] == true);
+}
+
+#[test]
+fn quien_no_puede_salir_en_las_capturas_lo_dice_y_vuelve_cuando_ella_ya_no_sale() {
+    let p = backdrop("no-sale", "no-sale");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("pinta", |p| p.paints("eco/luz"));
+    p.addons.captured(true);
+    p.until("dice que así no", |p| p.painted("eco/luz") == Painted { ready: false, refused: true });
+    p.addons.captured(false);
+    p.until("vuelve", |p| p.painted("eco/luz") == Painted { ready: true, refused: false });
+}
+
+#[test]
+fn quien_no_contesta_no_deja_esperando_a_quien_va_a_hacer_una_captura() {
+    let p = backdrop("no-contesta", "mudo");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.addons.captured(true);
+    p.until("dice que se ve", |p| p.paints("eco/luz"));
+    let start = Instant::now();
+    p.addons.captured(false);
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    p.addons.wish(&wish("skin", "")).unwrap();
+    let start = Instant::now();
+    p.addons.captured(true);
+    p.addons.captured(false);
+    assert!(start.elapsed() < Duration::from_millis(100), "sin nadie pintando no hay a quién esperar");
+}
+
+#[test]
+fn un_fondo_colgado_se_cierra_y_se_vuelve_a_abrir() {
+    let p = backdrop("mudo", "mudo");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("dice que se ve", |p| p.paints("eco/luz"));
+    p.until("se da cuenta", |p| p.one()["problem"] == "Su programa ha dejado de contestar");
+    p.until("lo abre otra vez", |p| p.paints("eco/luz"));
+}
+
+#[test]
+fn un_fondo_que_contesta_sin_prisa_no_esta_colgado() {
+    let p = backdrop("sin-prisa", "sin-prisa");
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("dice que se ve", |p| p.paints("eco/luz"));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        p.paints("eco/luz");
+        assert_eq!((&p.one()["state"], &p.one()["problem"]), (&json!("on"), &json!("")), "a los {:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(3));
+    }
 }
 
 #[test]
@@ -289,7 +449,7 @@ fn el_idioma_lo_dice_la_ventana_al_dar_o_guardar_las_preferencias() {
         (Some("preferences"), Some(chosen)) => Ok(json!({ "value": order["value"], "systemLanguage": "en", "language": chosen })),
         _ => Ok(json!({})),
     });
-    let app = App { hub: p.hub.clone(), addons: p.addons.clone(), voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
+    let app = App { hub: p.hub.clone(), addons: p.addons.clone(), voice: Voice::new(|_| {}), reader: Reader::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
     let now = || p.addons.language.lock().unwrap().clone();
     assert_eq!(now(), "es", "sin ventana, la tarjeta sale en español");
     for (order, language) in [

@@ -2,36 +2,79 @@
 /* Steerbar · qué hace ahora cada agente: la cara, la frase de estado y lo gastado */
 
 const priority = ['idle', 'loading', 'working', 'thinking', 'done', 'error', 'question', 'permission']
+let faceTimer
 function drawFace() {
-  let mood = awaitingSnapshot ? 'loading' : 'idle'
-  const sources = new Set()
-  function offer(kind, a) {
+  clearTimeout(faceTimer)
+  let mood = awaitingSnapshot ? 'loading' : 'idle', act = {}
+  const sources = new Set(), about = new Set()
+  /* `id` es de quién es: si llega otro, la cara vuelve a hacer su gesto */
+  function offer(kind, a, id, what = {}) {
     if (priority.indexOf(kind) < priority.indexOf(mood)) return
-    if (mood !== kind) sources.clear()
+    if (mood !== kind) for (const list of [sources, about]) list.clear()
     mood = kind
+    act = what
     sources.add(APPS[a].name)
+    if (id) about.add(id)
   }
   state.forEach((st, a) => {
     if (buttonOf(a).hidden) return
     for (const n of st.notices) {
-      if (needsReply(n)) offer(n.type, a)
-      else if (n.type === 'done') { if (n.queue) offer(n.bad ? 'error' : 'done', a) }
-      else if (n.bad) offer('error', a)
+      if (needsReply(n)) offer(n.type, a, n.session, SIGNS[n.type])
+      else if (n.type === 'done') { if (n.queue) offer(n.bad ? 'error' : 'done', a, n.session + ' ' + n.turn, endOf(a, n)) }
+      else if (n.bad) offer('error', a, n.text, SIGNS.error)
     }
   })
-  for (const s of sessions.values()) {
-    if (!s.online || s.stale || !attended(s)) continue
-    const a = appOf(s)
-    if (s.status === 'waiting' && !asking(s)) offer(s.waitingFor === 'input needed' ? 'question' : 'permission', a)
-    if (s.status === 'busy') offer(s.pace?.phase === 'think' ? 'thinking' : 'working', a)
+  const live = [...sessions.values()].filter(s => s.online && !s.stale && attended(s))
+  for (const s of live) if (s.status === 'waiting' && !asking(s)) {
+    const kind = s.waitingFor === 'input needed' ? 'question' : 'permission'
+    offer(kind, appOf(s), s.id, SIGNS[kind])
   }
+  // Con varias a la vez, la cara hace lo de la conversación que se ve o, si esa no trabaja, lo de la última que ha empezado
+  const busy = live.filter(s => s.status === 'busy'), seen = shown(app)
+  const lead = busy.includes(seen) ? seen : busy.reduce((x, y) => (y.turn?.at ?? 0) > (x?.turn?.at ?? 0) ? y : x, busy[0])
+  const moodOf = s => s.pace?.phase === 'think' ? 'thinking' : 'working'
+  for (const s of busy) if (moodOf(s) === moodOf(lead)) offer(moodOf(lead), appOf(s), '', actOf(lead))
+  // Te escucha mientras dictas, salvo que algo te espere
+  if (talk.on && mood !== 'permission' && mood !== 'question') act = { face: 'listening' }
   const face = $('face')
   if (face.dataset.mood !== mood) face.dataset.mood = mood
-  FaceMotion.show(mood)
+  FaceMotion.show(act.face ?? mood, { ...act, about: [...about] })
+  if (act.until) faceTimer = setTimeout(() => drawFace(), act.until - Date.now())
   face.classList.toggle('waiting', mood === 'permission' || mood === 'question')
   const label = 'Steerbar · ' + tr('status.' + mood) + (sources.size ? ' · ' + [...sources].join(', ') : '')
   if (face.ariaLabel !== label) face.ariaLabel = label
   face.title = label + '\n' + tr(kept ? 'hint.collapse' : 'hint.expand')
+}
+
+/* Lo que se dibuja cuando algo te espera o ha fallado */
+const SIGNS = { permission: { drawing: 'lock' }, question: {}, error: { drawing: 'cross' } }
+
+/* Qué cara pone al acabar un turno: con el plan entero, media sonrisa; si se ha acabado el uso, a dormir. Si llevaba
+   mucho, antes se sorprende. */
+const LONG_TURN = 30 * 60000
+function endOf(a, n) {
+  const s = sessions.get(n.session)
+  if (n.bad) return limits(a).some(l => !l.old && l.percentUsed >= 100) ? { face: 'asleep', drawing: 'clock' } : SIGNS.error
+  const { at = 0, end = 0 } = s?.turn ?? {}, tasks = s?.tasks ?? []
+  return {
+    face: tasks.length && tasks.every(t => t.status === 'completed') ? 'plan' : 'done', drawing: 'check',
+    first: at > 0 && end - at >= LONG_TURN ? 'surprise' : '',
+  }
+}
+
+/* Qué hace mientras trabaja: la cara y el dibujo que se turna con ella. Casi todas las herramientas acaban en un
+   suspiro, así que la última cuenta un poco más: si no, no daría tiempo a verla. */
+const RECENT = 3000
+function actOf(s) {
+  const now = Date.now(), tools = s.tools.filter(t => !t.agent && !HIDDEN.test(t.name))
+  // Claude avisa mientras resume la conversación; ChatGPT, cuando ya lo ha hecho
+  if (s.folding || now - (s.folded ?? 0) < RECENT) return { face: 'working', drawing: 'fold', until: s.folding ? 0 : s.folded + RECENT }
+  const going = tools.findLast(t => !t.end), last = going ?? tools.at(-1), left = going ? Infinity : last ? last.end + RECENT - now : 0
+  // Un final que todavía no ha llegado es de un reloj que va mal
+  if (going || left > 0 && left <= RECENT + 1000) return { face: 'working', drawing: artOf(last), until: going ? 0 : last.end + RECENT }
+  if (s.turn?.end && s.agents.some(x => !x.end && !x.review)) return { face: 'working', drawing: 'team' }
+  if (s.pace?.phase === 'think') return { face: 'thinking', drawing: 'think' }
+  return { face: 'working', drawing: s.pace?.phase === 'write' ? 'write' : '' }
 }
 
 /* El título que le ha puesto Claude. Mientras no lo tenga, tu primer mensaje: el proyecto es el mismo

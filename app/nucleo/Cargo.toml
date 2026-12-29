@@ -16,7 +16,10 @@ bzip2 = "0.6"
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = { version = "0.3", features = ["std"] }
+intone = "0.1.1"
 libloading = "0.9"
+# Copia de github.com/bgub/pokka (f809e99)
+pokka-core = { path = "../pokka" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }

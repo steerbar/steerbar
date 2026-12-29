@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "id": "hyperglass-live",
+  "name": "HyperGlass Live",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "homepage": "https://github.com/gelenmedya/rustyfiles",
+  "description": "Convierte la tarjeta en cristal: refracta lo que haya detrás, en directo, con el motor de RustyFiles. Para eso mira tu pantalla, pero no guarda ni envía nada.",
+  "translations": {
+    "en": { "description": "Turns the card into glass. It refracts whatever is behind it in real time with the RustyFiles engine. To do that it looks at your screen, but it doesn’t save or send anything." }
+  },
+  "run": ["hyperglass-live.exe"],
+  "backdrop": true,
+  "skins": ["humo.json", "hielo.json"]
+}
