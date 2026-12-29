@@ -6,7 +6,7 @@
    Los estados mandan siempre sobre la apariencia: un uso muy alto, un error o un mensaje que no ha
    llegado se tienen que ver igual en todas. Por eso algunas reglas van con `:where`, que no pesa. */
 
-.skinned>:is(.tabs,.lower,.air),.skinned>.core>*,.detail.skinned{
+.skinned>:is(.tabs,.lower,.air,.tip),.skinned>.core>*,.detail.skinned{
   --ink:var(--surface);--raise:var(--raised);--key:var(--button);--line:var(--rule);
   --text:var(--primary);--soft:var(--secondary);--dim:var(--quiet);--bright:var(--title);--faint:color-mix(in srgb,var(--quiet) 60%,transparent);
   --coral:var(--brand);--on-coral:var(--brand-text);--yes:var(--allow);--yes-text:var(--allow-text);
@@ -62,6 +62,10 @@
 .skinned .phrase span::after{background:linear-gradient(100deg,color-mix(in srgb,var(--surface) 48%,transparent) 41%,transparent 50%,color-mix(in srgb,var(--surface) 48%,transparent) 59%)}
 :where(.skinned) .used{background:var(--used),var(--brand)}
 
+/* The agents box */
+.skinned .team{border-radius:min(var(--control),16px);box-shadow:inset 0 0 0 1px var(--edge)}
+.skinned .team:hover{background:color-mix(in srgb,var(--raised),var(--primary) 6%)}
+
 /* Permisos y preguntas */
 .skinned :is(.acts button,.next,.cover,.option,.wide,.shot-big){border-radius:var(--control)}
 .skinned .acts .always:hover{background:color-mix(in srgb,var(--button),var(--primary) 8%)}
@@ -79,9 +83,10 @@
 .skinned .rail button:not(#face),.skinned .rail .apps>.on::before{border-radius:max(0px,calc(var(--rail-corner) - 6px))}
 .skinned .rail button:not(.on,:hover,:focus-visible){color:var(--secondary)}
 .skinned .rail button:not(#face):is(:hover,:focus-visible){background:var(--raised)}
+.skinned .rail :is(#settings,#usage).on{background:var(--raised)}
 .skinned .rail .apps>.on::before{background:color-mix(in srgb,var(--coral) 18%,var(--surface))}
 .skinned .track-ring{stroke:var(--button)}
-.skinned #context-menu{background:var(--panel);border-color:var(--edge)}
+.skinned :is(#context-menu,.tip){background:var(--panel);border-color:var(--edge)}
 .skinned #context-menu button:is(:hover,:focus-visible){background:var(--raised)}
 .skinned .lower{border-radius:min(var(--corner),22px);background:var(--bar);box-shadow:inset 0 0 0 1px var(--edge),0 10px 24px -8px #0009}
 .skinned .lower>button,.skinned .chat{border-radius:var(--control)}
@@ -106,11 +111,17 @@
 .detail.skinned .words code{padding:1px 4px;border-radius:4px;background:var(--raised)}
 .detail.skinned .words pre{box-shadow:inset 0 0 0 1px var(--edge)}
 .detail.skinned .result-actions{gap:8px;padding-top:12px}
+.stage.presenting>.skinned .result-actions{gap:6px}
+.stage.presenting>.skinned .result-actions .link:first-child{margin-left:0}
+.stage.closed.presenting>.skinned .result-actions{gap:4px;margin-inline:-6px}
+.stage.closed.presenting>.skinned .result-actions .link:not(.copy){padding-inline:6px}
+.stage.closed.presenting>.skinned .result-actions .copy{min-width:26px}
 .detail.skinned .result-actions button{padding:2px 13px;border-radius:var(--action);background:var(--raised);color:var(--primary);box-shadow:inset 0 0 0 1px var(--edge)}
-.detail.skinned .result-actions button:last-child{background:var(--main);color:var(--main-text);box-shadow:inset 0 0 0 1px var(--main-edge)}
+.detail.skinned .result-actions :is(.main,button:last-child:not(.copy)){background:var(--main);color:var(--main-text);box-shadow:inset 0 0 0 1px var(--main-edge)}
+.stage>.detail.skinned .result-actions .copy{padding-inline:0;background:none;color:var(--quiet);box-shadow:none}
 .detail.skinned .result-actions button:hover,.skinned .chat button:enabled:hover{filter:brightness(1.2)}
-.detail.skinned :is(button.entry:hover,.pref-row){background:var(--raised)}
-.detail.skinned .pref-row[aria-pressed=true]{background:var(--select)}
+.detail.skinned button.entry:hover{background:var(--raised)}
+.detail.skinned .session-tools .link:is(:hover,[aria-pressed=true]){background:var(--select)}
 .detail.skinned .entry{border-radius:min(var(--control),13px)}
 .detail.skinned .track{background:var(--raised)}
 .detail.skinned .meter:not(.high,.full) .track i{background:var(--brand)}

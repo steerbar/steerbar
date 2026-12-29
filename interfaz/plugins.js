@@ -3,8 +3,8 @@
    Lo que se le añade a Steerbar sin tocar Steerbar: agentes, apariencias y programas que escuchan.
    Aquí se ven, se encienden y se apagan. Quien los abre y los vigila es el núcleo. */
 
-const NOTHING = { agents: [], all: [], skin: null, chosen: '' }
-let addons = NOTHING, pluginShown = '', pluginBusy = '', addonError = ''
+const NOTHING = { agents: [], all: [], offers: [], skin: null, chosen: '' }
+let addons = NOTHING, pluginBusy = '', addonError = ''
 const pluginOf = id => addons.all.find(x => x.id === id)
 /* El nombre o la descripción de un plugin o de una apariencia, en el idioma de la tarjeta si quien lo ha hecho los ha
    traducido. En la barra, un agente se llama siempre igual. */
@@ -23,20 +23,21 @@ async function askAddons(action, id = '', print = undefined) {
   if (r.ok) setAddons(r)
   else if (action !== 'list') addonError = r.reason
   refresh()
+  return r.ok
 }
-/* Quien está poniendo uno lo ve salir sin cerrar el panel */
+/* Someone adding one by hand sees it appear without closing settings */
 const lookForPlugins = () => askAddons('list')
-setInterval(() => { if (['plugins', 'plugin', 'skins'].includes(panel) && !pluginBusy) lookForPlugins() }, 3000)
+setInterval(() => { if (['agents', 'plugins', 'look'].some(inSettings) && !pluginBusy) lookForPlugins() }, 3000)
 
 /* ---------- Un agente de plugin sin conversaciones ---------- */
 
 /* Título, explicación y botón, como los de `nothing` */
 function idleAgent(a) {
   const { id, name } = APPS[a], x = pluginOf(id)
-  if (x && !x.on) return [tr('plugins.disabled', { name }), tr('plugins.enable'), tr('plugins.view'), 'plugin']
+  if (x && !x.on) return [tr('plugins.disabled', { name }), tr('plugins.enable'), tr('plugins.view'), () => showPlugin(id)]
   if (x?.state === 'opening') return [tr('plugins.opening', { name }), '', 'loading']
-  if (x?.problem) return [tr('plugins.failed', { name }), explain(x.problem), tr('plugins.view'), 'plugin']
-  if (may(a, 'new')) return [tr('empty.noChats'), tr('plugins.start', { name }), tr('plugins.new'), NEW]
+  if (x?.problem) return [tr('plugins.failed', { name }), explain(x.problem), tr('plugins.view'), () => showPlugin(id)]
+  if (may(a, 'new')) return [tr('empty.noChats'), tr('plugins.start', { name }), tr('plugins.new'), () => fresh(a)]
   return [tr('empty.noChats'), tr('plugins.wait', { name })]
 }
 
@@ -51,70 +52,83 @@ function healthOf(x) {
   if (x.state === 'broken') return ['wait', tr('plugins.broken')]
   if (x.state === 'again') return ['wait', tr('plugins.retry')]
   if (x.state === 'opening') return ['busy', tr('plugins.starting')]
-  if (x.state === 'on') return ['done', tr('plugins.on')]
-  return ['', x.run ? tr('plugins.off') : looks(x)]
+  return x.state === 'on' ? ['done', tr('plugins.on')] : ['', tr('plugins.off')]
 }
+/* What it is, in two words */
+const kindOf = x => x.agent ? tr('plugins.isAgent') : x.listens ? tr('plugins.isListener') : x.run ? tr('plugins.isProgram') : tr('plugins.isTheme')
 
 function pluginIcon(x) {
   if (!x.agent) return icon(x.run || !x.skins.length ? 'plugin' : 'skin')
-  const s = emblem({ ...x, icon: x.agent.icon })
-  s.style.color = x.agent.color || PLAIN
-  return s
+  return coloured(emblem({ ...x, icon: x.agent.icon }), x.agent.color || PLAIN)
 }
-function showPlugin(id) {
-  pluginShown = id
-  addonError = ''
-  if (panel === 'plugin') panel = ''
-  openPanel('plugin')
-}
+const showPlugin = id => { addonError = ''; openSettings('plugins', id) }
 
-panels.plugins = {
-  title: () => tr('plugins.title'),
-  open: lookForPlugins,
-  data: () => [addons.all, addonError],
-  draw: () => [
-    ...addons.all.map(x => {
-      const [look, words] = healthOf(x)
-      return entry(pluginIcon(x), textOf(x, 'name'), look && mark(look), words, () => showPlugin(x.id))
-    }),
-    el('p', 'hint', (addons.all.length ? '' : tr('plugins.none')) + tr('plugins.hint')),
-    button(tr('plugins.folder'), 'wide quiet', () => askAddons('folder')),
-    ...(addonError ? [el('p', 'hint error', addonError)] : []),
-  ],
+function pluginRow(x) {
+  const [look, health] = healthOf(x), alert = look === 'wait'
+  const note = alert ? health : x.run ? tr('plugins.now', { what: kindOf(x), state: health }) : kindOf(x)
+  // To turn one on you first have to see what it runs: the switch leads to its entry, and the button is there
+  const flip = x.run && x.state !== 'wrong' && (on => on ? showPlugin(x.id) : askAddons('off', x.id))
+  return folder(x.id, pluginIcon(x), textOf(x, 'name'), note, { on: x.on, flip, busy: pluginBusy === x.id, alert, right: !flip && x.skins.length ? el('span', 'later', looks(x)) : null }, () => pluginSheet(x))
 }
 
 /* ---------- Uno ---------- */
 
 /* Antes de encenderlo se ve qué abre y qué podrá hacer */
-panels.plugin = {
-  title: () => { const x = pluginOf(pluginShown); return x ? textOf(x, 'name') : tr('plugins.title') },
-  open: lookForPlugins,
-  data: () => [pluginOf(pluginShown), pluginBusy, addonError],
-  draw() {
-    const x = pluginOf(pluginShown), back = button(tr('plugins.all'), 'link', () => openPanel('plugins'))
-    if (!x) return [el('p', 'muted', tr('plugins.gone')), back]
-    const rows = [], busy = pluginBusy === x.id, tells = textOf(x, 'description')
-    const act = (text, look, action) => { const b = button(busy ? tr('common.wait') : text, look, () => askAddons(action, x.id, x.print)); b.disabled = busy; return b }
-    if (tells) rows.push(el('p', 'tells', tells))
-    if (x.state === 'wrong') return [...rows, el('p', 'hint error', explain(x.problem)), el('p', 'hint', tr('plugins.fix')), back]
-
+function pluginSheet(x) {
+  const rows = [], busy = pluginBusy === x.id, tells = textOf(x, 'description')
+  const act = (text, look, action) => { const b = button(busy ? tr('common.wait') : text, look, () => askAddons(action, x.id, x.print)); b.disabled = busy; return b }
+  if (tells) rows.push(el('p', 'tells', tells))
+  if (x.state === 'wrong') rows.push(el('p', 'hint error', explain(x.problem)), el('p', 'hint', tr('plugins.fix')))
+  else {
     const can = { write: tr('plugins.write'), new: tr('plugins.create'), ask: tr('plugins.approve') }, all = (x.can ?? []).map(what => can[what])
     if (x.agent) rows.push(line(tr('plugins.add', { name: x.name }), all.length ? tr('plugins.can', { list: joined.format(all) }) : tr('plugins.readOnly')))
     if (x.listens) rows.push(line(tr('plugins.listens'), tr('plugins.listensHint')))
-    if (x.skins.length) rows.push(item(looks(x), tr('plugins.themeHint'), false, () => openPanel('skins')))
+    if (x.skins.length) rows.push(item(looks(x), tr('plugins.themeHint'), false, () => openSettings('look')))
     if (x.run) rows.push(line(tr('plugins.run'), tr('plugins.trust')), el('div', 'cmd', x.run))
     if (x.problem) rows.push(el('p', 'hint error', explain(x.problem)))
     if (x.changed) rows.push(el('p', 'hint', tr('plugins.review')), act(tr('plugins.accept'), 'wide', 'on'))
     else if (x.state === 'broken') rows.push(act(tr('plugins.reopen'), 'wide', 'on'))
-    if (x.run) rows.push(x.on ? act(tr('plugins.turnOff'), 'wide quiet', 'off') : act(tr('plugins.turnOn'), 'wide', 'on'))
-    if (addonError) rows.push(el('p', 'hint error', addonError))
-    const who = [x.author && tr('plugins.author', { author: x.author }), x.version && tr('plugins.version', { version: x.version }), x.homepage.replace(/^https:\/\//, '')].filter(Boolean).join(' · ')
-    if (who) rows.push(el('p', 'hint', who))
-    return [...rows, back]
-  },
+    else if (x.run && !x.on) rows.push(act(tr('plugins.turnOn'), 'wide', 'on'))
+  }
+  const who = [x.author && tr('plugins.author', { author: x.author }), x.version && tr('plugins.version', { version: x.version }), x.homepage?.replace(/^https:\/\//, '')].filter(Boolean).join(' · ')
+  if (who) rows.push(el('p', 'hint', who))
+  if (setting.sure !== x.id) return [...rows, button(tr('plugins.remove'), 'link quiet', () => { setting.sure = x.id; refresh(); requestAnimationFrame(() => reveal(x.id)) })]
+  return [...rows, el('p', 'hint', tr('plugins.bin')), act(tr('plugins.removeNow'), 'wide quiet', 'remove')]
 }
 
-/* ---------- Apariencia ---------- */
+/* ---------- Add ---------- */
+
+/* The ones made by Steerbar are added with one click; anyone else's, by copying their folder */
+function pluginStore() {
+  const offers = addons.offers ?? []
+  return [
+    goBack(), el('h3', '', tr('plugins.ours')),
+    ...offers.map(x => {
+      const get = button(pluginBusy === x.id ? tr('plugins.getting') : tr('common.add'), 'link', async () => { if (await askAddons('add', x.id)) showPlugin(x.id) })
+      const box = el('div', 'offer')
+      get.disabled = !!pluginBusy
+      get.ariaLabel = tr('common.add') + ' ' + textOf(x, 'name')
+      box.append(entry(x.agent ? emblem(x) : icon('skin'), textOf(x, 'name'), null, textOf(x, 'description'), null, 'full'), get)
+      return box
+    }),
+    ...wrong(addonError),
+    el('p', 'hint', offers.length ? tr('plugins.oursHint') : tr('plugins.haveAll')),
+    el('h3', '', tr('plugins.others')), el('p', 'hint', tr('plugins.othersHint')),
+    button(tr('plugins.folder'), 'wide quiet', () => askAddons('folder')),
+  ]
+}
+
+SECTIONS.plugins = {
+  open: lookForPlugins,
+  data: () => [addons.all, addons.offers, pluginBusy, addonError],
+  draw: () => setting.page === 'store' ? pluginStore() : [
+    ...addons.all.flatMap(pluginRow), ...wrong(addonError),
+    el('p', 'hint', tr(addons.all.length ? 'plugins.tap' : 'plugins.none')),
+    button(tr('plugins.more'), 'wide' + (addons.all.length ? ' quiet' : ''), () => openSettings('plugins', '', 'store')),
+  ],
+}
+
+/* ---------- Themes ---------- */
 
 /* Una muestra: el fondo, las piezas, el color y la letra */
 function swatch(colors) {
@@ -128,37 +142,6 @@ const houseSkins = () => [
   ['steerbar/clara', tr('theme.light'), tr('theme.lightHint'), ['#ffffff', '#e6e6ea', '#b4532a', '#1d1d21']],
 ]
 const skinNow = () => addons.skin ? addons.chosen : ''
-function skinName() {
-  const house = houseSkins().find(([id]) => id === skinNow())
-  if (house) return house[1]
-  const worn = pluginOf(addons.skin.plugin)?.skins.find(s => s.id === addons.skin.id)
-  return worn ? textOf(worn, 'name') : ''
-}
 /* Las de casa y, después, las de los plugins */
 const skinChoices = () => [...houseSkins(), ...addons.all.flatMap(x => x.skins.map(s => [x.id + '/' + s.id, textOf(s, 'name'), textOf(s, 'description'), s.sample]))]
   .map(([id, name, note, sample]) => entry(swatch(sample), name, skinNow() === id && icon('check'), note, () => askAddons('skin', id), 'full'))
-
-panels.skins = {
-  title: () => tr('options.theme'),
-  open: lookForPlugins,
-  data: () => [addons.all.map(x => [x.id, x.skins]), addons.chosen, !!addons.skin, addonError],
-  draw() {
-    return [
-      ...skinChoices(),
-      el('p', 'hint', tr('theme.more')),
-      ...(addonError ? [el('p', 'hint error', addonError)] : []),
-    ]
-  },
-}
-
-/* También se llega desde ＋, que es donde se añaden cosas */
-offers.push({
-  data: () => [addons.all.map(x => [x.run && x.on, x.problem, x.changed]), skinName()],
-  draw() {
-    const on = addons.all.filter(x => x.run && x.on).length, wrong = addons.all.some(x => x.problem || x.changed)
-    return [
-      entry(wrong ? mark('wait') : icon('plugin'), tr('plugins.title'), null, wrong ? tr('plugins.attention') : on ? tr('plugins.active', { count: on }) : tr('plugins.more'), () => openPanel('plugins')),
-      entry(icon('skin'), tr('options.theme'), null, skinName(), () => openPanel('skins')),
-    ]
-  },
-})

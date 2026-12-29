@@ -21,7 +21,7 @@ async function speak(hands) {
   const s = shown(app)
   if (!s?.online || talk.on || input.disabled) return
   if (!state[app].draft) aim()
-  if (panel === 'dictate') openPanel('')
+  if (inSettings('voice')) openPanel('')
   Object.assign(talk, { on: true, ending: false, hands, send: false, error: '', text: '', before: input.value.trim(), app, at: Date.now() })
   show()
   const r = await voice('start', { words: [...WORDS, s.project].filter(Boolean) })
@@ -45,7 +45,7 @@ function cancel() {
 
 function failed(reason) {
   Object.assign(talk, { on: false, ending: false, error: reason })
-  if (panel !== 'dictate') openPanel('dictate')
+  if (!inSettings('voice')) openSettings('voice')
   refresh()
 }
 
@@ -92,10 +92,10 @@ document.addEventListener('news', ({ detail: m }) => {
   else if (m.type === 'hello' && m.voice) changed(m.voice)
 })
 
-async function changed({ state: now, size, done = 0, unpacking = false, error }) {
+async function changed({ state: now, models = talk.models, model = talk.model, language = talk.language, size = 0, done = 0, unpacking = false, error }) {
   await 0   // en el saludo, hud.js todavía no ha apuntado si hay ventana
   if (now !== talk.state) talk.error = ''
-  Object.assign(talk, { state: now, size, done, unpacking })
+  Object.assign(talk, { state: now, models, model, language, size, done, unpacking })
   if (error) failed(error)
   else if (now !== 'listening') Object.assign(talk, { on: false, ending: false })
   $('dictate').classList.toggle('on', talk.on)
@@ -131,7 +131,8 @@ document.addEventListener('talk', e => e.detail ? down() : up())
 
 /* ---------- Con el ratón y el teclado ---------- */
 
-$('dictate').onclick = () => talk.ending ? cancel() : talk.on ? finish() : talk.state === 'ready' ? speak(true) : openPanel('dictate')
+$('dictate').onclick = () => talk.ending ? cancel() : talk.on ? finish() : talk.state === 'ready' ? speak(true) : openSettings('voice')
+$('dictate').oncontextmenu = e => { e.preventDefault(); if (!talk.on) openSettings('voice') }
 /* Enter mientras hablas: termina la frase y la manda */
 stage.addEventListener('submit', e => {
   if (!talk.on) return
@@ -144,44 +145,110 @@ input.addEventListener('keydown', e => { if (e.key === 'Escape') cancel() })
 /* Si te pones a escribir, manda lo que escribes */
 input.addEventListener('input', e => { if (e.isTrusted && talk.on) { Object.assign(talk, { on: false, ending: false }); voice('cancel'); show() } })
 
-/* ---------- Panel ---------- */
+/* ---------- Which language ----------
+   The core says what there is (voice/install.rs). You choose a language and not a model: each one has its own,
+   and several share the same one, so switching between them downloads nothing. Separately, there is the one
+   that detects them by itself, which is much larger. */
+
+const models = () => talk.models ?? []
+const light = () => models().filter(m => !m.any)
+const modelOf = code => light().find(m => m.languages.includes(code))
+const using = () => models().find(m => m.id === talk.model)
+const capital = name => name[0].toLocaleUpperCase(locale) + name.slice(1)
+/* The ones the browser can't name */
+const UNNAMED = { ba: 'voice.bashkir', 'ku-Sorani': 'voice.sorani' }
+const language = code => UNNAMED[code] ? tr(UNNAMED[code]) : new Intl.DisplayNames(locale, { type: 'language' }).of(code)
+const languageOf = code => capital(language(code))
+const manyOf = m => tr('voice.many', { count: m.languages.length })
+
+/* The computer's own, as dictation calls it: it tells scripts apart, but not countries */
+function known(tag) {
+  const { language, script } = new Intl.Locale(tag).maximize()
+  return [`${language}-${script}`, { nb: 'no', nn: 'no', ckb: 'ku-Sorani' }[language] ?? language].find(modelOf)
+}
+const mine = () => navigator.languages.map(known).find(Boolean)
+
+/* The one offered for download: the one you clicked or, otherwise, the computer's */
+let spoken = ''
+const offered = () => spoken || mine() || 'en'
+
+/* Close at hand, the usual ones; the rest, in the list */
+function languageButtons(now, codes, pick) {
+  const box = el('div', 'session-tools languages')
+  box.setAttribute('role', 'group')
+  box.ariaLabel = tr('voice.language')
+  for (const code of new Set([now, ...codes])) {
+    const b = button(languageOf(code), 'link', () => pick(code))
+    b.ariaPressed = String(code === now)
+    box.append(b)
+  }
+  box.append(button(tr('voice.other'), 'link', () => openSettings('voice', '', 'languages')))
+  return box
+}
+
+/* ---------- Its section in settings ---------- */
 
 const megas = bytes => number.format(Math.round(bytes / 1e6))
+const inWords = codes => new Intl.ListFormat(locale).format(codes.map(language).sort((a, b) => a.localeCompare(b, locale)))
+const ask = (wish, more) => voice(wish, more).then(r => { if (!r.ok) failed(r.reason) })
+const speakIn = (m, code) => ask('use', { model: m.id, language: code })
+function install(m, code) {
+  ask('install', { model: m.id, language: code })
+  if (setting.page) openSettings('voice')
+}
+const problem = () => talk.error ? [el('p', 'hint error', explain(talk.error))] : []
 
 const say = (sign, title, note) => entry(sign, title, null, note)
-panels.dictate = {
-  title: () => tr('voice.title'),
-  data: () => [talk.state, talk.done, talk.unpacking, talk.error, talk.key, talk.taken],
+SECTIONS.voice = {
+  data: () => [talk.state, talk.models, talk.model, talk.language, talk.done, talk.unpacking, talk.error, talk.key, talk.taken, spoken],
   draw() {
-    const rows = talk.error ? [el('p', 'hint error', explain(talk.error))] : []
+    if (setting.page === 'languages') return voiceLanguages()
+    const rows = problem(), now = using()
     if (talk.state === 'installing') {
       const meter = el('div', 'meter'), track = el('div', 'track'), fill = el('i')
       fill.style.width = talk.done * 100 + '%'
       track.append(fill)
       meter.append(el('div', '', talk.unpacking ? tr('voice.preparing') : tr('voice.downloading', { done: megas(talk.done * talk.size), total: megas(talk.size) })), track)
       rows.push(meter, el('p', 'hint', tr('voice.resume')), button(tr('voice.pause'), 'wide quiet', () => voice('pause')))
-    } else if (talk.state === 'missing') {
-      rows.push(
-        el('p', 'hint', tr('voice.info', { size: megas(talk.size) })),
-        button(tr('voice.download'), 'wide', () => voice('install')),
-        button(tr('voice.useWindows'), 'wide quiet', () => { input.focus(); window_('dictate') }))
-    } else {
+    } else if (now) {
       if (talk.key) rows.push(say(mark('busy'), tr('voice.hold', { key: talk.key }), tr('voice.release')))
       else if (talk.taken) rows.push(say(null, tr('voice.noKey'), talk.taken))
+      rows.push(say(icon('mic'), talk.key ? tr('voice.orMic') : tr('voice.mic'), tr('voice.silence')))
+      const ready = [mine(), 'es', 'en'].filter(code => code && modelOf(code)?.ready)
+      if (now.any) rows.push(item(tr('voice.language'), manyOf(now), false, () => openSettings('voice', '', 'languages')))
+      else rows.push(el('h3', '', tr('voice.language')), languageButtons(talk.language, ready, code => speakIn(modelOf(code), code)))
+      rows.push(el('p', 'hint', tr(now.any ? 'voice.creditAny' : 'voice.credit', now)))
+    } else if (models().length) {
+      const code = offered(), m = modelOf(code), others = m.languages.filter(l => l !== code)
       rows.push(
-        say(icon('mic'), talk.key ? tr('voice.orMic') : tr('voice.mic'), tr('voice.silence')),
-        button(tr('voice.remove'), 'wide quiet', () => voice('remove')),
-        el('p', 'hint', tr('voice.credit')))
-    }
+        el('p', 'hint', tr('voice.info')),
+        el('h3', '', tr('voice.language')), languageButtons(code, [mine(), 'es', 'en'].filter(Boolean), code => { spoken = code; refresh() }),
+        ...(mine() ? [] : [el('p', 'hint error', tr('voice.unknown', { language: language(new Intl.Locale(navigator.languages[0]).language) }))]),
+        button(tr('voice.download', { size: megas(m.size) }), 'wide', () => install(m, code)),
+        el('p', 'hint', [tr('voice.disk', { disk: megas(m.disk) }), others.length ? tr('voice.also', { languages: inWords(others) }) : ''].join(' ')),
+        button(tr('voice.useWindows'), 'wide quiet', () => { input.focus(); window_('dictate') }))
+    } else rows.push(el('p', 'hint', tr('voice.windows')))      // in a browser, without the app
     return rows
   },
 }
 
-/* También se llega desde ＋, que es donde se añaden cosas */
-offers.push({
-  data: () => talk.state,
-  draw() {
-    const ready = talk.state === 'ready' || talk.state === 'listening'
-    return [entry(mark(ready ? 'done' : ''), tr('voice.title'), null, ready ? tr('voice.ready') : talk.state === 'installing' ? tr('voice.busy') : tr('voice.missing'), () => openPanel('dictate'))]
-  },
-})
+/* All the languages: one click switches to one that is already there or downloads the missing one */
+function voiceLanguages() {
+  const busy = talk.state === 'installing' || talk.state === 'listening', rows = problem()
+  const row = (m, code, title) => {
+    const on = m.id === talk.model && (m.any || code === talk.language)
+    const state = on ? tr('voice.using') : m.ready ? tr('voice.use') : tr('voice.size', { size: megas(m.size) })
+    return entry(mark(on ? 'done' : ''), title, el('span', '', state), '', busy || on ? null : () => m.ready ? speakIn(m, code) : install(m, code))
+  }
+  const drop = (m, name) => button(tr('voice.remove', { name, disk: megas(m.disk) }), 'link', () => ask('remove', { model: m.id }))
+  const sorted = list => list.flatMap(m => m.languages.map(code => [m, code, languageOf(code)])).sort((a, b) => a[2].localeCompare(b[2], locale))
+  for (const m of light().filter(m => m.ready)) {
+    rows.push(...sorted([m]).map(r => row(...r)))
+    if (!busy) rows.push(drop(m, inWords(m.languages)))
+  }
+  for (const m of models().filter(m => m.any)) {
+    rows.push(el('h3', '', tr('voice.heavy')), row(m, m.languages[0], manyOf(m)), el('p', 'hint', tr('voice.knows', { languages: inWords(m.languages) })))
+    if (m.ready && !busy) rows.push(drop(m, manyOf(m)))
+  }
+  return [goBack(), ...rows, el('h3', '', tr('voice.all')), ...sorted(light().filter(m => !m.ready)).map(r => row(...r))]
+}

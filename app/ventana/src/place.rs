@@ -25,6 +25,8 @@ use crate::gesture::{self, Event, Push};
 const NEAR: f64 = 200.0;
 /// Lo que se espera a que la página coloque la tarjeta antes de enseñar la ventana sin ella
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the page takes to hide the face before it moves to another screen
+const HOP: Duration = Duration::from_millis(32);
 
 /// Donde la has dejado
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -37,12 +39,32 @@ struct Spot {
     edge: f64,
     #[serde(default)]
     up: bool,
+    /// How far the collapsed face moves away from the card's corner, if you placed the face itself
+    #[serde(default)]
+    pin: Option<f64>,
+    /// How wide the window was, in page pixels
+    #[serde(default = "before")]
+    wide: f64,
+}
+
+/// The 1.0.2 window, which didn't save it
+fn before() -> f64 {
+    564.0
+}
+
+impl Spot {
+    /// If the window had a different width, the card, which is centered, stays where it was
+    fn fitted(self, scale: f64) -> Self {
+        Self { x: self.x - (WIDTH - self.wide) / 2.0 * scale, wide: WIDTH, ..self }
+    }
 }
 
 #[derive(Default)]
 struct Inner {
     /// Zonas visibles, `[x, y, ancho, alto]` en píxeles de la página
     shape: Vec<[f64; 4]>,
+    /// How far the collapsed face can move without leaving the width of the card. When open, not at all.
+    slack: f64,
     /// Mientras se arrastra: a qué distancia de su borde izquierdo está agarrada
     grab: Option<f64>,
     /// El ratón la atraviesa
@@ -76,7 +98,9 @@ impl Place {
         let gesture = load::<bool>(GESTURE).unwrap_or(cfg!(windows));
         let updates = load::<bool>(UPDATES).unwrap_or(true);
         let fixed = load::<bool>(FIXED).unwrap_or(false);
-        let place = Self { desktop: Desktop::new(window)?, inner: Mutex::default(), aside: false.into(), captured: captured.into(), gesture: gesture.into(), updates: updates.into(), fixed: fixed.into(), reduced: false.into(), width: 330.into(), follower: OnceLock::new(), tell: Box::new(tell) };
+        // With a different width it wouldn't go back to the exact spot next to the edge
+        let width = load::<Value>(PREFS).and_then(|p| p["width"].as_f64()).unwrap_or(330.0).clamp(294.0, 400.0) as u32;
+        let place = Self { desktop: Desktop::new(window)?, inner: Mutex::default(), aside: false.into(), captured: captured.into(), gesture: gesture.into(), updates: updates.into(), fixed: fixed.into(), reduced: false.into(), width: width.into(), follower: OnceLock::new(), tell: Box::new(tell) };
         place.desktop.capture(captured);
         place.restore(window)?;
         Ok(place)
@@ -87,8 +111,11 @@ impl Place {
     }
 
     /// Hasta que la página no coloca la tarjeta no hay nada que enseñar
-    pub fn set_shape(&self, shape: Vec<[f64; 4]>) {
-        let before = mem::replace(&mut self.lock().shape, shape);
+    pub fn set_shape(&self, shape: Vec<[f64; 4]>, slack: f64) {
+        let mut inner = self.lock();
+        inner.slack = slack.clamp(0.0, self.card_width() - FACE);
+        let before = mem::replace(&mut inner.shape, shape);
+        drop(inner);
         if before.is_empty() {
             self.desktop.show();
             note("Ventana abierta");
@@ -122,10 +149,9 @@ impl Place {
         self.captured.load(Ordering::Relaxed)
     }
 
-    // El servidor local no tiene un puerto fijo. Los alias y favoritos deben sobrevivir
-    // a un reinicio sin escribir en los datos privados de Claude ni de ChatGPT.
+    // The local server doesn't have a fixed port. The names you give and the size have to survive a restart
+    // without writing to Claude's or ChatGPT's private data.
     pub fn preferences(&self, value: Option<&Value>) -> Result<Value, String> {
-        const PREFS: &str = "preferencias.json";
         if let Some(value) = value {
             let bytes = value.to_string();
             if !value.is_object() || bytes.len() > 262144 { return Err("Preferencias no válidas.".into()); }
@@ -184,9 +210,12 @@ impl Place {
 
     pub fn grab(&self, x: Option<f64>) {
         if self.fixed() { return; }
-        if let (Some(cursor), Some(frame)) = (self.desktop.cursor(), self.desktop.frame()) {
-            self.lock().grab = Some(x.filter(|p| (0.0..=WIDTH).contains(p))
-                .unwrap_or_else(|| (cursor.0 - frame.left) / self.desktop.scale()));
+        if let (Some(cursor), Some(frame), Some(screen)) = (self.desktop.cursor(), self.desktop.frame(), self.desktop.screen(None)) {
+            let scale = self.desktop.scale();
+            let mut inner = self.lock();
+            inner.grab = Some(x.filter(|p| (0.0..=WIDTH).contains(p))
+                .unwrap_or_else(|| (cursor.0 - frame.left) / scale) - self.pin(&inner, frame, screen, scale));
+            drop(inner);
             if let Some(worker) = self.follower.get() { worker.unpark(); }
         }
     }
@@ -202,14 +231,20 @@ impl Place {
 
     fn card_width(&self) -> f64 { self.width.load(Ordering::Relaxed) as f64 }
 
+    /// How far the collapsed face is moved away right now
+    fn pin(&self, inner: &Inner, frame: Area, screen: Area, scale: f64) -> f64 {
+        inner.spot.pin.unwrap_or_else(|| beside(frame, screen, scale, self.card_width())).min(inner.slack)
+    }
+
     pub fn resize(&self, width: u64) {
-        self.width.store(width.clamp(294, 400) as u32, Ordering::Relaxed);
+        let width = width.clamp(294, 400) as u32;
+        if self.width.swap(width, Ordering::Relaxed) != width { self.lock().spot.pin = None; }
         if let (Some(frame), Some(screen)) = (self.desktop.frame(), self.desktop.screen(None)) {
             let next = landing(frame.left, frame.right - frame.left, screen, self.desktop.scale(), self.card_width());
             if next != frame {
                 self.desktop.put(next);
                 let mut inner = self.lock();
-                inner.spot = Spot { x: next.left, y: next.top, ..inner.spot };
+                inner.spot = Spot { x: next.left, y: next.top, pin: None, ..inner.spot };
                 save(SPOT, &inner.spot);
             }
         }
@@ -222,7 +257,7 @@ impl Place {
             let next = landing(screen.left + screen.right - frame.right, width, screen, self.desktop.scale(), self.card_width());
             self.desktop.put(next);
             let mut inner = self.lock();
-            inner.spot = Spot { x: next.left, y: next.top, ..inner.spot };
+            inner.spot = Spot { x: next.left, y: next.top, pin: None, ..inner.spot };
             save(SPOT, &inner.spot);
         }
         self.whereabouts()
@@ -230,12 +265,12 @@ impl Place {
 
     /// Lo que la página necesita para colocarla: dónde estaba y dónde acaba la pantalla por los lados
     pub fn whereabouts(&self) -> Value {
-        let Spot { edge, up, .. } = self.lock().spot;
+        let Spot { edge, up, pin, .. } = self.lock().spot;
         let sides = self.desktop.frame().zip(self.desktop.screen(None)).map(|(frame, screen)| {
             let scale = self.desktop.scale();
-            ((screen.left - frame.left) / scale, (screen.right - frame.left) / scale)
+            ((screen.left - frame.left) / scale, (screen.right - frame.left) / scale, beside(frame, screen, scale, self.card_width()))
         });
-        json!({ "edge": edge, "up": up, "fixed": self.fixed(), "left": sides.map(|s| s.0), "right": sides.map(|s| s.1) })
+        json!({ "edge": edge, "up": up, "fixed": self.fixed(), "left": sides.map(|s| s.0), "right": sides.map(|s| s.1), "pin": pin.or(sides.map(|s| s.2)) })
     }
 
     /// Sigue al ratón para dejar pasar los clics fuera de la tarjeta y para arrastrarla
@@ -255,26 +290,30 @@ impl Place {
         let mut clock = Clock::new();
         let events = gesture::watch(move || owner.upgrade().is_some_and(|place| place.can_push()));
         let mut push: Option<Push> = None;
-        let mut previous: Option<(f64, Area, f64, bool, bool)> = None;
-        let (mut foreground, mut fitted) = (0, Instant::now());
+        let mut previous: Option<(f64, Area, f64, f64, bool, bool)> = None;
+        let (mut foreground, mut fitted, mut leaned) = (0, Instant::now(), f64::NAN);
         loop {
             let started = Instant::now();
             let (Some(cursor), Some(frame)) = (desktop.cursor(), desktop.frame()) else {
                 thread::sleep(Duration::from_millis(200));
                 continue;
             };
-            let (scale, grab) = (desktop.scale(), self.lock().grab);
+            let scale = desktop.scale();
+            let (grab, slack) = { let inner = self.lock(); (inner.grab, inner.slack) };
             for event in events.try_iter() {
                 match event {
                     Event::Start(point, time) if grab.is_none() && !self.fixed() => {
-                        if let Some((dy, _, _, _, _)) = previous.take() {
+                        if let Some((dy, ..)) = previous.take() {
                             // Un segundo clic puede cortar el vuelo sin iniciar otro gesto.
                             (self.tell)("nudge", json!({ "dy": dy, "last": true }));
                         }
                         clock.idle();
-                        let spot = self.lock().spot;
+                        let inner = self.lock();
+                        let spot = inner.spot;
+                        let pin = desktop.screen(None).map_or(0.0, |screen| self.pin(&inner, frame, screen, scale));
+                        drop(inner);
                         let anchor = if spot.up { frame.bottom - spot.edge * scale } else { frame.top + spot.edge * scale };
-                        push = Some(Push::new(point, time, frame, anchor, scale));
+                        push = Some(Push::new(point, time, Area { left: frame.left + pin * scale, ..frame }, anchor, scale));
                     }
                     Event::End(point, time) => if let Some(p) = &mut push {
                         p.release(point, time, !self.reduced.load(Ordering::Relaxed));
@@ -288,35 +327,30 @@ impl Place {
                 let stop = done || grab.is_some() || !self.can_push() || (p.released() && desktop.button_down());
                 let mut display = frame;
                 if p.moving() && !self.fixed() {
-                    let width = frame.right - frame.left;
                     let x = p.frame.left + dx;
                     let (mx, my) = p.monitor_delta((dx, dy));
-                    let target = (p.frame.left + mx + width / 2.0, p.anchor_y + my);
+                    // The center of what is visible: the card or, when collapsed, the face
+                    let target = (p.frame.left + mx + (WIDTH - slack) / 2.0 * scale, p.anchor_y + my);
                     if let Some(screen) = desktop.screen(Some(target)) {
                         display = screen;
-                        let next = landing(x, width, screen, scale, self.card_width());
-                        if next != frame { desktop.put(next); }
-                        if stop {
-                            let mut inner = self.lock();
-                            inner.spot = Spot { x: next.left, y: next.top, ..inner.spot };
-                            save(SPOT, &inner.spot);
-                        }
+                        let (next, pin) = self.carry(x, frame, screen, scale, stop);
                         let (vx, vy) = p.velocity(now);
                         // La horizontal ya la ha movido Windows. Durante el viaje solo
                         // hay que pintar de nuevo si cambia la altura o hay un impacto.
                         let offset = (p.frame.top + dy - screen.top) / p.scale;
-                        let at_edge = (next.left - x).abs() > 0.5;
-                        let sample = (offset.round(), screen, scale, at_edge, p.released());
+                        let at_edge = (next.left + pin * scale - x).abs() > scale;
+                        let sample = (offset.round(), screen, scale, pin, at_edge, p.released());
                         if stop || previous != Some(sample) {
                             let first = previous.is_none();
                             previous = Some(sample);
                             (self.tell)("nudge", json!({
                                 "dy": offset, "first": first, "last": stop,
                                 "vx": vx, "vy": vy, "left": (screen.left - next.left) / scale,
-                                "right": (screen.right - next.left) / scale
+                                "right": (screen.right - next.left) / scale,
+                                "pin": if slack > 0.0 { pin } else { beside(next, screen, scale, self.card_width()) }
                             }));
                         }
-                    } else if stop && let Some((dy, _, _, _, _)) = previous {
+                    } else if stop && let Some((dy, ..)) = previous {
                         // Si el monitor desaparece justo al soltar, recuperar las barras.
                         (self.tell)("nudge", json!({ "dy": dy, "last": true }));
                     }
@@ -327,19 +361,18 @@ impl Place {
             }
             if let Some(dx) = grab {
                 let screen = desktop.screen(Some(cursor)).unwrap_or(frame);
-                let next = landing(cursor.0 - dx * scale, frame.right - frame.left, screen, scale, self.card_width());
-                let fixed = self.fixed();
-                let next = if fixed { frame } else { next };
-                if next != frame { desktop.put(next); }
-                if desktop.button_down() && !fixed {
+                let held = desktop.button_down() && !self.fixed();
+                if !self.fixed() {
+                    let (_, pin) = self.carry(cursor.0 - dx * scale, frame, screen, scale, !held);
+                    if slack > 0.0 && leaned != pin { (self.tell)("slide", json!({ "pin": pin })); }
+                    leaned = pin;
+                }
+                if held {
                     clock.wait(screen, started);
                 } else {
                     clock.idle();
-                    let mut inner = self.lock();
-                    inner.grab = None;
-                    inner.spot = Spot { x: next.left, y: next.top, ..inner.spot };
-                    save(SPOT, &inner.spot);
-                    drop(inner);
+                    leaned = f64::NAN;
+                    self.lock().grab = None;
                     (self.tell)("landed", self.whereabouts());
                 }
                 continue;
@@ -370,20 +403,45 @@ impl Place {
         }
     }
 
+    /// Takes what is being dragged to `x`, which is where the window would go without moving the face. Returns
+    /// where the window ended up and how far the face is moved away.
+    fn carry(&self, x: f64, frame: Area, screen: Area, scale: f64, done: bool) -> (Area, f64) {
+        let card = self.card_width();
+        let mut inner = self.lock();
+        let (slack, before) = (inner.slack, self.pin(&inner, frame, screen, scale));
+        let (next, pin) = lean(x, frame, before, slack, screen, scale, card);
+        // Against the edge, it stays there even if its width changes, as when “Ready to Create” appears
+        let kept = (slack > 0.0).then_some(if pin >= slack { card - FACE } else { pin });
+        inner.spot = Spot { x: next.left, y: next.top, pin: kept, ..inner.spot };
+        if done { save(SPOT, &inner.spot); }
+        drop(inner);
+        // When moving to another screen the window goes one way and the face the other: it stays hidden until
+        // both are in place
+        let hop = (pin - before) * (next.left - frame.left) < 0.0 && (pin - before).abs() > 2.0;
+        if hop {
+            (self.tell)("slide", json!({ "pin": pin, "hop": true }));
+            thread::sleep(HOP);
+        }
+        if next != frame { self.desktop.put(next); }
+        if hop { (self.tell)("slide", json!({ "pin": pin })); }
+        (next, pin)
+    }
+
     /// La deja donde estaba o, si esa pantalla ya no existe, en la más cercana. La primera vez,
     /// arriba a la derecha.
     fn restore(&self, window: &WebviewWindow) -> tauri::Result<()> {
         let scale = self.desktop.scale();
         let width = WIDTH * scale;
-        let saved = load::<Spot>(SPOT);
-        let spot = saved.unwrap_or_else(|| Spot { x: f64::MAX, ..Spot::default() });
+        let saved = load::<Spot>(SPOT).map(|s| s.fitted(scale));
+        let spot = saved.unwrap_or_else(|| Spot { x: f64::MAX, wide: WIDTH, ..Spot::default() });
         self.lock().spot = spot;
         let screen = match saved {
             Some(Spot { x, y, .. }) => self.desktop.screen(Some((x + width / 2.0, y + 60.0))),
             None => window.primary_monitor()?.and_then(|m| self.desktop.screen(Some((m.position().x.into(), m.position().y.into())))),
         };
         if let Some(screen) = screen {
-            let x = if saved.is_some() { spot.x } else { screen.right - width };
+            // The first time, room is left for the bar between the card and the edge
+            let x = if saved.is_some() { spot.x } else { screen.right - width / 2.0 - 282.0 * scale };
             self.desktop.put(landing(x, width, screen, scale, self.card_width()));
         }
         Ok(())
@@ -401,6 +459,25 @@ fn landing(x: f64, width: f64, screen: Area, scale: f64, card: f64) -> Area {
     let first = screen.left - margin;
     let last = (screen.right - width + margin).max(first);
     column(x.clamp(first, last), width, screen)
+}
+
+/// The collapsed face, in page pixels (app.css)
+const FACE: f64 = 56.0;
+
+/// The window stays where the whole card fits, so the last stretch to the right edge is done by the face inside
+/// it. Only one thing moves at a time: the page finds out a moment after the window does, and moving both at
+/// once would look like a jump.
+fn lean(x: f64, now: Area, pin: f64, slack: f64, screen: Area, scale: f64, card: f64) -> (Area, f64) {
+    let put = |x| landing(x, now.right - now.left, screen, scale, card);
+    let kept = if now.left >= put(f64::MIN).left && now.left < put(f64::MAX).left { pin * scale } else { 0.0 };
+    let next = put(x - kept);
+    (next, ((x - next.left) / scale).round().clamp(0.0, slack))
+}
+
+/// If what you moved is the card, the face gets closer to the right edge depending on how close the card is
+fn beside(frame: Area, screen: Area, scale: f64, card: f64) -> f64 {
+    let gap = (screen.right - frame.left) / scale - (WIDTH + card) / 2.0;
+    (card - FACE - (gap - 12.0)).clamp(0.0, card - FACE)
 }
 
 /// Distancia del ratón a la zona visible más cercana, en píxeles de la página
@@ -429,6 +506,7 @@ const GESTURE: &str = "gesto.json";
 const UPDATES: &str = "versiones.json";
 const FIXED: &str = "posicion-fija.json";
 const SPOT: &str = "ventana.json";
+const PREFS: &str = "preferencias.json";
 
 fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
     serde_json::from_str(&fs::read_to_string(data_dir().join(name)).ok()?).ok()
@@ -473,6 +551,70 @@ mod tests {
     #[test]
     fn entiende_la_posicion_que_guardaba_la_version_anterior() {
         let spot: Spot = serde_json::from_str(r#"{"x":3.0,"y":0.0}"#).unwrap();
-        assert_eq!((spot.x, spot.y, spot.edge, spot.up), (3.0, 0.0, 0.0, false));
+        assert_eq!((spot.x, spot.y, spot.edge, spot.up, spot.pin), (3.0, 0.0, 0.0, false, None));
+    }
+
+    #[test]
+    fn the_card_stays_put_when_the_window_width_changes() {
+        for scale in [1.0, 1.5] {
+            let old: Spot = serde_json::from_str(r#"{"x":900.0,"y":0.0,"edge":12.0}"#).unwrap();
+            let new = old.fitted(scale);
+            assert_eq!(new.x + WIDTH / 2.0 * scale, 900.0 + 282.0 * scale);
+            let again: Spot = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+            assert_eq!((again.fitted(scale).x, again.edge), (new.x, 12.0), "it is only corrected once");
+        }
+    }
+
+    /// The face, step by step, from one side to the other: `[window, face inside it]`
+    fn walk(from: (f64, f64), to: impl Iterator<Item = f64>, scale: f64, card: f64) -> Vec<(f64, f64)> {
+        let screen = Area { left: 0.0, top: 0.0, right: 1920.0, bottom: 1080.0 };
+        let width = WIDTH * scale;
+        let (mut left, mut pin) = from;
+        to.map(|x| {
+            let now = Area { left, right: left + width, ..screen };
+            let (next, moved) = lean(x, now, pin, card - FACE, screen, scale, card);
+            (left, pin) = (next.left, moved);
+            (left, pin)
+        }).collect()
+    }
+
+    #[test]
+    fn the_face_reaches_the_right_edge_without_jumping() {
+        for (scale, card) in [(1.0, 330.0), (1.25, 294.0), (1.5, 400.0)] {
+            let inset = (WIDTH - card) / 2.0 * scale;
+            let last = 1920.0 - (12.0 + FACE) * scale - inset;
+            for from in [(500.0, 0.0), (900.0, 40.0)] {
+                let start = from.0 + from.1 * scale;
+                let steps = ((last - start) as i32 + 60) / 3;
+                let right = (0..=steps).map(|n| start + f64::from(n * 3));
+                let there = walk(from, right.clone(), scale, card);
+                let back = walk(*there.last().unwrap(), right.clone().rev(), scale, card);
+                for (x, (left, pin)) in right.clone().zip(&there).chain(right.rev().zip(&back)) {
+                    // Where the hand is, up to the edge margin
+                    assert!((left + pin * scale - x.min(last)).abs() <= scale, "{x}: {left} + {pin}");
+                }
+                assert_eq!(there.last().unwrap().1, card - FACE);
+                for pair in there.windows(2).chain(back.windows(2)) {
+                    let (a, b) = (pair[0], pair[1]);
+                    // A single step may be shared between the two; one is never swapped for the other
+                    assert!((a.0 - b.0).abs() <= 4.0 && (a.1 - b.1).abs() <= 4.0, "{a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_screen_does_not_carry_over_how_far_the_face_was() {
+        let right = Area { left: 1920.0, top: -512.0, right: 3000.0, bottom: 1408.0 };
+        let now = Area { left: 1461.0, right: 2025.0, ..right };
+        let (next, pin) = lean(2400.0, now, 274.0, 274.0, right, 1.0, 330.0);
+        assert_eq!((next.left, pin), (2400.0, 0.0));
+    }
+
+    #[test]
+    fn the_face_gets_closer_like_the_card() {
+        let screen = Area { left: 0.0, top: 0.0, right: 1920.0, bottom: 1080.0 };
+        let at = |gap: f64| beside(landing(1920.0 - (WIDTH + 330.0) / 2.0 - gap, WIDTH, screen, 1.0, 330.0), screen, 1.0, 330.0);
+        assert_eq!([at(12.0), at(112.0), at(286.0), at(900.0)], [274.0, 174.0, 0.0, 0.0]);
     }
 }

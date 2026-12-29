@@ -21,7 +21,12 @@ function messageStatus(m) {
   if (m.status === 'delivered') {
     sent.delete(m.id)
     // La suya sale en un momento y ocupa su sitio. Si no sale, se vuelve a la que toque
-    if (one.session === NEW) setTimeout(() => { if (state[a].pinned === NEW && !state[a].draft) { release(a); refresh() } }, 8000)
+    if (one.session === NEW) setTimeout(() => {
+      if (expected?.app !== a || state[a].pinned === NEW && state[a].draft || drafts.has(a + NEW)) return
+      myTabs.delete(a + NEW)
+      if (state[a].pinned === NEW) release(a)
+      refresh()
+    }, 8000)
     const n = state[a].notices.find(x => x.message === m.id)
     if (n) { n.status = 'delivered'; foldAfter(n, 1600) }
     return

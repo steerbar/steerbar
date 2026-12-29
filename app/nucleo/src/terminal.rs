@@ -379,7 +379,14 @@ fn words_in(rows: &[String]) -> Words {
     let quick = |line: &&String, who: &str| line.contains(&format!("\"{who}\""));
     Words {
         asked: rows.iter().filter(|line| quick(line, "user")).find_map(|line| spoken(line, "user")).map(|text| clip(&text, TITLE)).unwrap_or_default(),
-        said: rows.iter().rev().filter(|line| quick(line, "assistant")).find_map(|line| spoken(line, "assistant")).unwrap_or_default(),
+        // Only what comes after your last message: if it ends without writing, what came before isn't its reply
+        said: rows
+            .iter()
+            .rev()
+            .take_while(|line| !quick(line, "user") || spoken(line, "user").is_none())
+            .filter(|line| quick(line, "assistant"))
+            .find_map(|line| spoken(line, "assistant"))
+            .unwrap_or_default(),
     }
 }
 
@@ -817,6 +824,9 @@ mod tests {
         ];
         assert_eq!(words_in(&rows), Words { asked: "Arregla el año".into(), said: "Hecho: `ñ`".into() });
         assert_eq!(clip(&"ñ".repeat(200), 90).chars().count(), 90);
+        // If you ask for something else and it ends without writing, the previous reply isn't the current one
+        let after = [&rows[..], &[row(json!({ "type": "user", "message": { "role": "user", "content": "Otra cosa" } }))]].concat();
+        assert_eq!(words_in(&after), Words { asked: "Arregla el año".into(), said: String::new() });
     }
 
     fn step(second: u32, who: &str, part: Value, more: Value) -> String {

@@ -13,6 +13,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.23"
 bytes = "1"
 bzip2 = "0.6"
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = { version = "0.3", features = ["std"] }
 libloading = "0.9"
@@ -21,12 +22,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
+# Untouched copy of github.com/dkaraush/tinyasr (39021c5): the one on crates.io doesn't take hint words yet
+tinyasr = { path = "../tinyasr" }
 time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing"] }
 toml_edit = { version = "0.25", default-features = false, features = ["display", "parse"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

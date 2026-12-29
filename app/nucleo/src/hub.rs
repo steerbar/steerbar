@@ -13,6 +13,7 @@ use tokio::sync::{Notify, broadcast};
 use tokio::time::timeout;
 
 use crate::note;
+use crate::score::Meter;
 
 /// Cuánto se retiene una consulta del plugin antes de pedirle que vuelva a preguntar.
 /// Claude Code corta las suyas a los 30 segundos.
@@ -133,9 +134,16 @@ fn is_of(id: &str, owner: &str) -> bool {
     owner_of(id).is_some_and(|(own, _)| own == owner)
 }
 
+/// Which built-in agent a permission arriving over the network belongs to. Claude's plugin doesn't say.
+fn asker(request: &Value) -> &'static str {
+    if request["app"] == "chatgpt" { "chatgpt" } else { "claude" }
+}
+
 #[derive(Default)]
 struct State {
     doors: HashMap<String, Door>,
+    /// The built-in agents the person has turned off. Nothing gets in from them.
+    off: HashSet<&'static str>,
     /// Lo que cuenta la ventana de ChatGPT, para quien sigue sus archivos
     looking_at: String,
     /// Las aplicaciones en cuya ventana hay un mensaje tuyo a medio escribir
@@ -268,7 +276,9 @@ impl Hub {
         let mut state = self.lock();
         if state.sessions.get(id).is_none_or(|session| session.listed) {
             self.apply(&mut state, id, set, None);
-            state.sessions.get_mut(id).expect("la acaba de poner").listed = true;
+            if let Some(session) = state.sessions.get_mut(id) {
+                session.listed = true;
+            }
         }
     }
 
@@ -311,6 +321,9 @@ impl Hub {
     /// Lo que cuenta el plugin de Claude de una sesión suya. Nada, si es de otro o si ya no cabe.
     pub fn plug(&self, id: &str, set: Map<String, Value>, text: Option<TextPart>) -> Option<bool> {
         let mut state = self.lock();
+        if state.off.contains("claude") {
+            return None;
+        }
         let known = state.sessions.get(id);
         let fits = match known {
             Some(session) => session.plugged || session.listed,
@@ -377,7 +390,11 @@ impl Hub {
 
     /// El uso de una cuenta, leído ahora en su ventana
     pub fn set_usage(&self, app: &str, limits: Value, at: i64) {
-        let known = &mut self.lock().usage;
+        let mut state = self.lock();
+        if state.off.contains(app) {
+            return;
+        }
+        let known = &mut state.usage;
         if known.get(app).is_some_and(|usage| usage["limits"] == limits && at - usage["limitsAt"].as_i64().unwrap_or(0) < 60_000) {
             return;
         }
@@ -416,6 +433,11 @@ impl Hub {
         self.lock().sessions.get(id)?.transcript().map(str::to_owned)
     }
 
+    /// What it has spent so far, if the plugin reports it
+    pub fn cost(&self, id: &str) -> Option<Meter> {
+        Meter::deserialize(self.lock().sessions.get(id)?.data.get("cost")?).ok()
+    }
+
     /// El nombre que la aplicación le ha puesto a la conversación
     pub fn rename(&self, id: &str, name: &str, desktop: bool) {
         let mut state = self.lock();
@@ -430,6 +452,18 @@ impl Hub {
 
     pub fn image(&self, id: &str) -> Option<Arc<Image>> {
         self.lock().images.get(id).cloned()
+    }
+
+    /// About the Claude session this screenshot belongs to: which one it is, where it is written and which
+    /// others are missing
+    pub fn lost_images(&self, id: &str) -> Option<(String, String, Vec<String>)> {
+        let state = self.lock();
+        let told = |s: &Session| -> Vec<String> { s.data.get("images").and_then(Value::as_array).into_iter().flatten().filter_map(|i| i["id"].as_str().map(str::to_owned)).collect() };
+        state.sessions.iter().filter(|(_, s)| s.plugged).find_map(|(session, s)| {
+            let all = told(s);
+            let lost = all.contains(&id.to_owned()).then(|| all.into_iter().filter(|one| !state.images.contains_key(one)).collect())?;
+            Some((session.clone(), s.transcript()?.to_owned(), lost))
+        })
     }
 
     /// Quita de la lista una sesión ya cerrada
@@ -449,6 +483,10 @@ impl Hub {
     }
 
     fn apply(&self, state: &mut State, id: &str, mut set: Map<String, Value>, text: Option<TextPart>) -> bool {
+        // Whoever was reading it may take a moment to find out it has been turned off
+        if set.get("app").and_then(Value::as_str).is_some_and(|app| state.off.contains(app)) {
+            return false;
+        }
         if !state.sessions.contains_key(id) && !set.contains_key("app") {
             return true;
         }
@@ -527,7 +565,7 @@ impl Hub {
         if let Some(door) = state.doors.get(&app) {
             return door(json!({ "type": "new", "id": id, "text": text })).then_some(()).ok_or(AWAY);
         }
-        if !matches!(&*app, "claude" | "chatgpt") {
+        if !matches!(&*app, "claude" | "chatgpt") || state.off.contains(&*app) {
             return Err(AWAY);
         }
         state.firsts.push((app, id, text));
@@ -568,6 +606,10 @@ impl Hub {
         let wake = {
             let mut state = self.lock();
             if let Some(mut data) = data.filter(Value::is_object) {
+                // When off, its permissions are answered where they always were
+                if state.off.contains(asker(&data)) {
+                    return json!({ "closed": true });
+                }
                 let input = &data["input"];
                 // La tarjeta no sabría qué enseñar, y no se aprueba nada sin verlo
                 let asks = |q: &Value| q["question"].is_string() && (q["options"].is_null() || q["options"].is_array());
@@ -640,16 +682,54 @@ impl Hub {
     pub fn evict(&self, owner: &str) {
         let mut state = self.lock();
         state.doors.remove(owner);
-        if state.usage.remove(owner).is_some() {
-            self.tell(json!({ "type": "usage", "app": owner, "set": null }));
+        self.clear(&mut state, owner, |id, _| is_of(id, owner));
+    }
+
+    /// Forgets everything about an agent
+    fn clear(&self, state: &mut State, app: &str, is_its: impl Fn(&str, &Session) -> bool) {
+        if state.usage.remove(app).is_some() {
+            self.tell(json!({ "type": "usage", "app": app, "set": null }));
         }
-        let gone: Vec<(String, bool)> = state.sessions.iter().filter(|(id, _)| is_of(id, owner)).map(|(id, s)| (id.clone(), s.online)).collect();
+        let gone: Vec<(String, bool)> = state.sessions.iter().filter(|(id, s)| is_its(id, s)).map(|(id, s)| (id.clone(), s.online)).collect();
         for (id, online) in gone {
             if online {
-                self.close_session(&mut state, &id);
+                self.close_session(state, &id);
             }
             state.remove_session(&id);
             self.tell(json!({ "type": "gone", "session": id }));
+        }
+    }
+
+    /* ---------- Built-in agents, on or off ---------- */
+
+    pub fn follows(&self, app: &str) -> bool {
+        !self.lock().off.contains(app)
+    }
+
+    /// Turns a built-in agent on or off. Turning it off forgets everything about it, and anything that still
+    /// arrives is ignored.
+    pub fn set_followed(&self, app: &'static str, on: bool) {
+        let mut state = self.lock();
+        if on {
+            state.off.remove(app);
+            return;
+        }
+        if !state.off.insert(app) {
+            return;
+        }
+        // Including requests from a conversation that hasn't shown up yet. They are answered in its own
+        // application.
+        let asked: Vec<String> = state.requests.iter().filter(|(id, r)| owner_of(id).is_none() && asker(&r.data) == app).map(|(id, _)| id.clone()).collect();
+        for id in asked {
+            let Some(request) = state.requests.remove(&id) else { continue };
+            request.wake.notify_one();
+            self.tell(json!({ "type": "closed", "request": id, "session": request.session, "by": "app" }));
+        }
+        self.clear(&mut state, app, |id, s| owner_of(id).is_none() && s.data.get("app").is_some_and(|known| known == app));
+        state.firsts.retain(|first| first.0 != app);
+        state.writing.remove(app);
+        if app == "chatgpt" {
+            state.looking_at.clear();
         }
     }
 
@@ -1051,8 +1131,41 @@ mod tests {
         hub.ask("eco:1", "eco:p1", json!({ "kind": "permission" }));
         hub.evict("eco");
         assert_eq!(requests(&hub), 0);
-        assert_eq!(hub.watch().0["sessions"].as_array().unwrap().len(), 1, "la de Claude se queda");
+        assert_eq!(hub.watch().0["sessions"].as_array().unwrap().len(), 1, "Claude's one stays");
         assert!(hub.send("eco:1", "m1", "hola").is_err());
+    }
+
+    /// Turning an agent off means no longer knowing about it, including what was already on its way
+    #[tokio::test(start_paused = true)]
+    async fn nothing_stays_or_gets_in_from_an_agent_turned_off() {
+        let hub = hub();
+        hub.update("c1", set(json!({ "app": "chatgpt", "status": "busy" })), None);
+        hub.set_usage("chatgpt", json!([]), 1);
+        hub.start("chatgpt".into(), "n1".into(), "hola".into()).unwrap();
+        let ask = |id: &str, app: &str| Some(json!({ "id": id, "app": app, "kind": "permission", "input": {} }));
+        // The second one belongs to a conversation that hasn't appeared on the card yet
+        let (one, two, ()) = tokio::join!(hub.request("c1", "p1", ask("p1", "chatgpt")), hub.request("c2", "p2", ask("p2", "chatgpt")), async {
+            assert_eq!(requests(&hub), 2);
+            hub.set_followed("chatgpt", false);
+        });
+        assert_eq!([one, two], [json!({ "closed": true }), json!({ "closed": true })]);
+        hub.update("c1", set(json!({ "app": "chatgpt", "status": "busy" })), None);
+        hub.update("c1", set(json!({ "status": "idle" })), part("t1", 0, "algo"));
+        hub.set_usage("chatgpt", json!([]), 2);
+        assert_eq!(hub.request("c1", "p3", ask("p3", "chatgpt")).await, json!({ "closed": true }));
+        assert_eq!(hub.start("chatgpt".into(), "n2".into(), "hola".into()), Err(AWAY));
+        assert!(hub.take_first("chatgpt").is_none() && hub.is_idle() && !hub.follows("chatgpt"));
+        let shown = hub.watch().0;
+        assert_eq!((shown["sessions"].as_array().unwrap().len(), shown["usage"].clone()), (1, json!({})), "Claude's one stays");
+
+        hub.set_followed("chatgpt", true);
+        hub.update("c1", set(json!({ "app": "chatgpt" })), None);
+        assert!(hub.is_online("c1"), "it comes back when turned on");
+        hub.set_followed("claude", false);
+        assert_eq!(hub.plug("s0", set(json!({ "app": "claude" })), None), None);
+        hub.list("s0", set(json!({ "app": "claude" })));
+        assert_eq!(hub.watch().0["sessions"].as_array().unwrap().len(), 1, "neither through the plugin nor the terminal");
+        assert!(hub.is_online("c1"));
     }
 
     #[test]

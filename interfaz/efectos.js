@@ -9,7 +9,7 @@ const Flow = (() => {
   const smooth = x => x * x * (3 - 2 * x)
   const out = 'cubic-bezier(.2,.8,.2,1)'
   const box = e => e.getBoundingClientRect()
-  const items = rail => [...rail.querySelectorAll('#face, #apps > button, #usage, #hide')]
+  const items = rail => [...rail.querySelectorAll('#face, #apps > button, #usage, #settings, #hide')]
   const active = new Set()
   function play(el, keyframes, timing, id, done) {
     const a = el.animate(keyframes, { ...timing, id })
@@ -88,7 +88,7 @@ const Flow = (() => {
     const toggled = open !== stage.classList.contains('open')
     if (!toggled && old === current) return
     const rail = stage.querySelector('#rail')
-    if (calm() || stage.classList.contains('ready')) { cancelFold(); return }
+    if (calm()) { cancelFold(); return }
     const up = stage.classList.contains('arriba')
     const bounds = box(rail)
     const heights = new Map()
@@ -154,37 +154,43 @@ const Flow = (() => {
     }
   }
 
-  let clearDust = null
-  const stopDust = () => clearDust?.()
-  function dust(ghost, target, air) {
+  const TINT = 360, WIPE = 275      // the tab being closed: it lights up and is wiped away
+  const dusting = new Set()         // when several are closed in a row, more than one is dissolving
+  const stopDust = () => { for (const end of [...dusting]) end() }
+  /* `wait`: how long the card takes to reach its size. Until then the tab stays whole, attached to it. Returns
+     how long until its place is free. */
+  function dust(ghost, target, air, wait = 0) {
     if (calm() || !target) return false
     const accent = getComputedStyle(target).getPropertyValue('--coral').trim()
     const visibleTarget = () => !calm() && target.classList.contains('on') && air.isConnected && !air.closest('.closed')
-    stopDust()
-    ghost.classList.add('tab-tint')
-    let stopScatter
+    let tint, stopScatter
     const end = () => {
-      if (clearDust !== end) return
-      clearDust = null
+      if (!dusting.delete(end)) return
       clearTimeout(safety)
-      tint.cancel()
+      clearTimeout(waiting)
+      tint?.cancel()
       stopScatter?.()
       ghost.remove()
     }
     // El lienzo nace después de que se haya visto la pestaña entera en ambos colores.
-    const tint = play(ghost, [
-      {backgroundColor:accent},
-      {offset:.46,backgroundColor:accent},
-      {offset:.66,backgroundColor:'#fff'},
-      {backgroundColor:'#fff'},
-    ], {duration:360,fill:'backwards'}, 'dust-tint', () => {
-      if (tint.playState !== 'finished' || !visibleTarget()) return end()
-      stopScatter = scatter(ghost, target, air, accent, visibleTarget, end)
-      if (!stopScatter) end()
-    })
-    const safety = setTimeout(end,1350)
-    clearDust = end
-    return true
+    const begin = () => {
+      if (!visibleTarget()) return end()
+      ghost.classList.add('tab-tint')
+      tint = play(ghost, [
+        {backgroundColor:accent},
+        {offset:.46,backgroundColor:accent},
+        {offset:.66,backgroundColor:'#fff'},
+        {backgroundColor:'#fff'},
+      ], {duration:TINT,fill:'backwards'}, 'dust-tint', () => {
+        if (tint.playState !== 'finished' || !visibleTarget()) return end()
+        stopScatter = scatter(ghost, target, air, accent, visibleTarget, end)
+        if (!stopScatter) end()
+      })
+    }
+    const safety = setTimeout(end,1350+wait), waiting = wait ? setTimeout(begin,wait) : 0
+    dusting.add(end)
+    if (!wait) begin()
+    return wait + TINT + WIPE
   }
 
   /* Un solo lienzo por ráfaga. Los puntos nacen en la superficie de la
@@ -229,7 +235,7 @@ const Flow = (() => {
     ghost.style.maskImage = 'linear-gradient('+dir+',#000 38%,transparent 56%)'
     ghost.style.maskSize = '270% 100%'
     const start = right ? '0% 0' : '100% 0', finish = right ? '100% 0' : '0% 0'
-    const wipe = play(ghost, {maskPosition:[start,finish],opacity:[1,.88,0]}, {duration:275,easing:'ease-in',fill:'both'}, 'dust-wipe', () => ghost.remove())
+    const wipe = play(ghost, {maskPosition:[start,finish],opacity:[1,.88,0]}, {duration:WIPE,easing:'ease-in',fill:'both'}, 'dust-wipe', () => ghost.remove())
     air.append(canvas)
     const began = performance.now()
     const duration = 780

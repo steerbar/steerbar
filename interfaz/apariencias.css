@@ -45,7 +45,7 @@
 .glyph{background:currentColor;mask:var(--icon) center/contain no-repeat}
 .glyph.own{background:var(--icon) center/contain no-repeat;mask:none}
 
-/* Medidas, opciones y preferencias de sesión. */
+/* Session sizes and preferences. */
 #approvals{display:flex;align-items:center;justify-content:center;gap:3px;flex:none;width:46px;height:36px;border-radius:14px 14px 0 0;background:#302819;color:var(--high);font-size:13px;font-weight:600}
 #approvals svg{width:16px;height:16px}
 #approvals:hover{background:#463921}
@@ -75,21 +75,10 @@
 .stage .result-actions button{padding-inline:10px}
 .session-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:7px 0 11px}
 .session-tools .link{padding:5px 7px;font-size:13px;border-radius:var(--action,9px);overflow-wrap:anywhere}
-.session-tools .link:is(:hover,[aria-pressed=true]),.pref-row[aria-pressed=true]{background:var(--select,#383838);color:var(--primary,#fff)}
-.pref-row{display:flex;align-items:center;gap:9px;padding:9px 10px;margin-bottom:5px;width:100%;border-radius:var(--control,10px);font-size:14px;background:var(--raise)}
-.pref-row:before{content:'';flex:none;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 1px var(--dim)}
-.pref-row[aria-pressed=true]:before{background:var(--coral);box-shadow:none}
-.pref-row:hover{filter:brightness(1.25)}
+.session-tools .link:is(:hover,[aria-pressed=true]){background:#383838;color:var(--primary,#fff)}
 .alias{display:block;width:100%;margin:12px 0 2px;padding:10px;border-radius:var(--control,10px);background:var(--raise);color:var(--text);border:1px solid var(--key);font:inherit;user-select:text}
 .alias:focus-visible{outline:1px solid var(--coral)}
 .crop-preview{display:block;max-width:100%;margin:4px auto;border-radius:var(--control,10px)}
-.stage.ready.closed,.stage.ready.closed .rail{width:104px}
-.stage.ready.closed .rail{display:flex;flex-direction:row;align-items:center}
-.stage.ready .rail button{width:44px}
-.stage.ready.closed .rail #quick{display:grid;background:var(--raise);color:var(--coral)}
-.stage.ready.closed .rail #face svg{width:31px;height:31px}
-.shell .stage.ready.closed{left:calc(var(--inset) + max(0px,var(--pin,0px) - 48px))}
-.stage.ready .rail .apps,.stage.ready .rail .context{display:none}
 
 /* Una sola animación al entrar. La cara, el encuadre y cada trazo vuelven al reposo al salir. */
 @media (prefers-reduced-motion:no-preference){
@@ -99,8 +88,8 @@
   #shots:is(:hover,:focus-visible) .frame{animation:focus-frame .54s ease-in-out}
   #shots:is(:hover,:focus-visible) .sun{animation:pan-sun .6s ease-out}
   #usage:is(:hover,:focus-visible) .track-ring{animation:trace-ring .58s ease-in-out}
-  :is(#quick,#add):is(:hover,:focus-visible) .plus-y{animation:cross-y .58s ease-in-out}
-  :is(#quick,#add):is(:hover,:focus-visible) .plus-x{animation:cross-x .58s ease-in-out}
+  #add:is(:hover,:focus-visible) .plus-y{animation:cross-y .58s ease-in-out}
+  #add:is(:hover,:focus-visible) .plus-x{animation:cross-x .58s ease-in-out}
   .apps>button:hover svg{animation:draw-provider .62s ease-out}
   .apps>button:hover .glyph{animation:glyph-in .5s ease-out}
   @keyframes capsule{40%{transform:translateY(-2px)}70%{transform:translateY(1px)}}

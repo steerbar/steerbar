@@ -2,11 +2,13 @@
 //! y devuelve las respuestas. Todo ocurre en este ordenador, en 127.0.0.1.
 
 mod addons;
+mod agents;
 mod chat;
 mod chatgpt;
 mod hub;
 mod link;
 mod log;
+mod pictures;
 mod plugin;
 mod score;
 mod terminal;
@@ -60,6 +62,7 @@ impl Server {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let port = listener.local_addr()?.port();
         let hub = Arc::new(hub::Hub::default());
+        agents::load(&hub, &link::dir(), shell.is_some());
         let addons = addons::Addons::new(hub.clone(), link::dir());
         let voice = voice::Voice::new(hub.teller());
         let app = Arc::new(web::App { hub, addons, voice, port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() });
@@ -77,11 +80,13 @@ impl Server {
     pub async fn run(self) -> io::Result<()> {
         note(&format!("Steerbar {} en marcha, puerto {}, plugin de Claude: {}", env!("CARGO_PKG_VERSION"), self.app.port, plugin::state()));
         link::write(self.app.port, &self.app.plugin_token)?;
-        tokio::spawn(async {
-            if let Err(e) = plugin::renew().await {
-                note(&format!("No se ha podido actualizar el plugin de Claude: {e}"));
-            }
-        });
+        if self.app.hub.follows("claude") {
+            tokio::spawn(async {
+                if let Err(e) = plugin::renew().await {
+                    note(&format!("No se ha podido actualizar el plugin de Claude: {e}"));
+                }
+            });
+        }
         let app = self.app.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -111,10 +116,16 @@ impl Server {
 fn follow_titles(hub: &hub::Hub) {
     let mut titles = titles::Titles::default();
     let mut terminals = terminal::Terminals::default();
-    titles.refresh();
-    note(&format!("Conversaciones de la app de Claude: {}", titles.known()));
+    if hub.follows("claude") {
+        titles.refresh();
+        note(&format!("Conversaciones de la app de Claude: {}", titles.known()));
+    }
     loop {
         thread::sleep(Duration::from_secs(1));
+        if !hub.follows("claude") {
+            (titles, terminals) = Default::default();
+            continue;
+        }
         let open = hub.open_sessions();
         if !open.is_empty() {
             titles.refresh();

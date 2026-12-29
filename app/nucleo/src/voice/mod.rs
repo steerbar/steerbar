@@ -1,10 +1,11 @@
-//! Hablar en vez de escribir. El dictado se descarga aparte, si se quiere, porque ocupa cien veces
-//! más que Steerbar. Todo pasa en este ordenador: ni la voz ni el texto salen de él.
+//! Speaking instead of typing. The model is downloaded separately, if wanted, because it is larger than
+//! Steerbar. Everything happens on this computer: neither the voice nor the text leaves it.
 
 mod engine;
 mod install;
-pub use install::curl;
+pub use install::{curl, system};
 mod mic;
+mod tiny;
 mod worker;
 
 use std::io::{BufRead, BufReader, Write};
@@ -12,17 +13,27 @@ use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::{env, fs, thread};
+use std::{env, thread};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{data_dir, note};
-use install::Progress;
+use install::{Model, Progress};
 
 const LIBRARY: &str = if cfg!(windows) { "sherpa-onnx-c-api.dll" } else { "libsherpa-onnx-c-api.so" };
 /// Con esto, el programa sabe que le toca hacer de dictado y nada más
 const ROLE: &str = "--dictado";
+
+/// Samples per second, on a single channel
+const RATE: usize = 16_000;
+
+/// What turns speech into text. `words` are words that may come up.
+trait Hears {
+    fn hear(&self, samples: &[f32], words: &[String]) -> String;
+}
+
+const BUSY: &str = "El dictado está ocupado. Espera a que termine.";
 
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW
@@ -46,10 +57,21 @@ pub fn dictate() -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
 pub enum Wish {
-    Install,
+    /// Downloads it and puts it to use
+    Install {
+        model: String,
+        language: String,
+    },
     /// Deja la descarga a medias
     Pause,
-    Remove,
+    /// Switches to another one already downloaded, or to another language of the same one
+    Use {
+        model: String,
+        language: String,
+    },
+    Remove {
+        model: String,
+    },
     Start {
         #[serde(default)]
         words: Vec<String>,
@@ -72,7 +94,13 @@ struct Inner {
     /// Cuál es, para que el final de uno no se confunda con el siguiente
     turn: u64,
     listening: bool,
-    installing: Option<Arc<AtomicBool>>,
+    installing: Option<Download>,
+}
+
+struct Download {
+    /// Everything there was to download at the start
+    size: u64,
+    stop: Arc<AtomicBool>,
 }
 
 impl Voice {
@@ -85,14 +113,19 @@ impl Voice {
     }
 
     pub fn state(&self) -> Value {
-        let inner = self.lock();
+        let (inner, using) = (self.lock(), install::chosen(&dir()));
         let state = match () {
             _ if inner.listening => "listening",
             _ if inner.installing.is_some() => "installing",
-            _ if install::is_ready(&dir()) => "ready",
+            _ if using.is_some() => "ready",
             _ => "missing",
         };
-        json!({ "type": "voice", "state": state, "size": install::SIZE })
+        let models: Vec<Value> = install::MODELS.iter().map(|m| m.card(&dir())).collect();
+        let mut news = json!({ "type": "voice", "state": state, "model": using.map(|(m, _)| m.id), "language": using.map(|(_, language)| language), "models": models });
+        if let Some(download) = &inner.installing {
+            news["size"] = download.size.into();
+        }
+        news
     }
 
     /// Dice cómo está ahora y, si algo ha ido mal, qué
@@ -111,20 +144,33 @@ impl Voice {
 
     pub fn wish(self: &Arc<Self>, wish: Wish) -> Result<(), String> {
         match wish {
-            Wish::Install => self.install(),
+            Wish::Install { model, language } => self.install(Model::find(&model)?, language)?,
             Wish::Pause => {
-                if let Some(stop) = &self.lock().installing {
-                    stop.store(true, Ordering::Relaxed);
+                if let Some(download) = &self.lock().installing {
+                    download.stop.store(true, Ordering::Relaxed);
                 }
             }
-            Wish::Remove => {
-                // Al quedarse sin órdenes, el proceso se cierra y suelta los archivos
-                self.lock().worker = None;
-                self.remove()?;
+            Wish::Use { model, language } => {
+                let model = Model::find(&model)?;
+                if !install::is_ready(&dir(), model) {
+                    return Err("El dictado no está descargado.".into());
+                }
+                self.rest()?;
+                install::choose(&dir(), model, &language)?;
+                note(&format!("Dictado: en uso «{}» ({language})", model.id));
+                self.announce(None);
+            }
+            Wish::Remove { model } => {
+                let model = Model::find(&model)?;
+                self.rest()?;
+                self.remove(model)?;
                 self.announce(None);
             }
             Wish::Start { words } => {
-                if !install::is_ready(&dir()) {
+                if self.lock().installing.is_some() {
+                    return Err(BUSY.into());
+                }
+                if install::chosen(&dir()).is_none() {
                     return Err("El dictado no está descargado.".into());
                 }
                 // Antes de pedirlo: si no hay micrófono, contesta enseguida
@@ -145,15 +191,26 @@ impl Voice {
         Ok(())
     }
 
-    fn remove(&self) -> Result<(), String> {
+    /// Closes the dictation process: once it runs out of commands it lets go of the files, and the next one
+    /// opens the right model
+    fn rest(&self) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.listening || inner.installing.is_some() {
+            return Err(BUSY.into());
+        }
+        inner.worker = None;
+        Ok(())
+    }
+
+    fn remove(&self, model: &Model) -> Result<(), String> {
         for _ in 0..30 {
-            match fs::remove_dir_all(dir()) {
-                Err(e) if dir().exists() => {
+            match install::remove(&dir(), model) {
+                Err(e) => {
                     note(&format!("Quitar el dictado: {e}"));
                     thread::sleep(std::time::Duration::from_millis(100));
                 }
-                _ => {
-                    note("Dictado quitado");
+                Ok(()) => {
+                    note(&format!("Dictado: quitado «{}»", model.id));
                     return Ok(());
                 }
             }
@@ -161,30 +218,31 @@ impl Voice {
         Err("No se ha podido borrar. Prueba a cerrar Steerbar y abrirlo otra vez.".into())
     }
 
-    fn install(self: &Arc<Self>) {
+    fn install(self: &Arc<Self>, model: &'static Model, language: String) -> Result<(), String> {
+        let (stop, size) = (Arc::new(AtomicBool::new(false)), install::size(&dir(), model));
         let mut inner = self.lock();
-        if inner.installing.is_some() || install::is_ready(&dir()) {
-            return;
+        if inner.listening || inner.installing.is_some() {
+            return Err(BUSY.into());
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        inner.installing = Some(stop.clone());
+        inner.worker = None;
+        inner.installing = Some(Download { size, stop: stop.clone() });
         drop(inner);
-        note("Descargando el dictado");
+        note(&format!("Descargando el dictado «{}»", model.id));
         self.announce(None);
         let voice = self.clone();
         thread::spawn(move || {
             let told = Mutex::new((false, 0u64));
-            let ended = install::install(&dir(), &stop, |progress| {
+            let ended = install::install(&dir(), model, &language, &stop, |progress| {
                 // Se cuenta de medio en medio por ciento: más no se vería
                 let (unpacking, done) = match progress {
-                    Progress::Fetched(bytes) => (false, bytes as f64 / install::SIZE as f64),
+                    Progress::Fetched(part) => (false, part),
                     Progress::Unpacked(part) => (true, part),
                 };
                 let step = (unpacking, (done * 200.0) as u64);
                 let mut told = told.lock().unwrap_or_else(|e| e.into_inner());
                 if *told != step {
                     *told = step;
-                    (voice.tell)(json!({ "type": "voice", "state": "installing", "size": install::SIZE, "done": done, "unpacking": unpacking }));
+                    (voice.tell)(json!({ "type": "voice", "state": "installing", "size": size, "done": done, "unpacking": unpacking }));
                 }
             });
             voice.lock().installing = None;
@@ -196,6 +254,7 @@ impl Voice {
             });
             voice.announce(problem.as_deref());
         });
+        Ok(())
     }
 
     /// Le pasa una orden al proceso que dicta y, si hace falta, lo abre

@@ -10,6 +10,7 @@ mod process;
 mod runner;
 mod session;
 mod skin;
+mod store;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -163,6 +164,16 @@ impl Addons {
                 }
                 note(&format!("Plugin {id} apagado"));
             }
+            "add" => {
+                store::add(id, &self.folder())?;
+                self.scan(&mut self.lock(), false);
+                note(&format!("Plugin {id} puesto"));
+            }
+            "remove" => {
+                let done = self.remove(id);
+                self.tell();
+                done?;
+            }
             "skin" => {
                 let mut shelf = self.lock();
                 self.scan(&mut shelf, false);
@@ -206,6 +217,34 @@ impl Addons {
         Ok(())
     }
 
+    /// Closes it, forgets it and removes its folder. If one of its themes is in use, it goes too.
+    fn remove(&self, id: &str) -> Result<(), String> {
+        let (folder, run) = {
+            let mut shelf = self.lock();
+            self.scan(&mut shelf, false);
+            let folder = shelf.found.get(id).ok_or("Ese plugin ya no está en su carpeta")?.folder.clone();
+            shelf.saved.on.remove(id);
+            if shelf.saved.skin.split_once('/').is_some_and(|(owner, _)| owner == id) {
+                shelf.saved.skin.clear();
+            }
+            self.keep(&shelf);
+            (folder, shelf.runs.remove(id))
+        };
+        // Without holding the lock: on closing it reports its state, and it needs the lock for that
+        if let Some((_, run)) = run {
+            run.stop();
+        }
+        let done = store::remove(&folder, &self.data_of(id));
+        self.scan(&mut self.lock(), false);
+        note(&format!("Plugin {id}: {}", if done.is_ok() { "quitado" } else { "no se ha podido quitar su carpeta" }));
+        done
+    }
+
+    /// Where it keeps its own data
+    fn data_of(&self, id: &str) -> PathBuf {
+        self.home.join("plugins-datos").join(id)
+    }
+
     fn open(&self, shelf: &mut Shelf, id: &str) {
         let Some(Found { folder, print, manifest: Ok(m) }) = shelf.found.get(id) else { return };
         if m.run.is_empty() || shelf.runs.contains_key(id) {
@@ -215,7 +254,7 @@ impl Addons {
             id: id.to_owned(),
             folder: folder.clone(),
             print: print.clone(),
-            data: self.home.join("plugins-datos").join(id),
+            data: self.data_of(id),
             run: m.run.clone(),
             agent: m.agent.is_some(),
             can: m.agent.as_ref().map(|a| a.can.clone()).unwrap_or_default(),
@@ -236,7 +275,9 @@ impl Addons {
             Some(json!({ "id": id, "name": m.name, "color": agent.color, "icon": agent.icon, "can": agent.can, "print": found.print }))
         }).collect();
         let all: Vec<Value> = shelf.found.iter().map(|(id, found)| shelf.view(id, found)).collect();
-        json!({ "agents": agents, "all": all, "skin": shelf.skin(&shelf.saved.skin), "chosen": shelf.saved.skin })
+        // The ones made by Steerbar that aren't here yet
+        let offers = store::offers(|id| shelf.found.contains_key(id));
+        json!({ "agents": agents, "all": all, "skin": shelf.skin(&shelf.saved.skin), "chosen": shelf.saved.skin, "offers": offers })
     }
 
     fn tell(&self) {

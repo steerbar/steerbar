@@ -1,11 +1,10 @@
-//! El dictado, en un proceso aparte. El motor ocupa casi un giga de memoria: así Windows la
-//! recupera entera cuando se deja de usar y, si el motor falla, Steerbar sigue en pie.
+//! Dictation, in a separate process. The engine can take up a gigabyte of memory: this way Windows gets it all
+//! back when it is no longer used and, if the engine fails, Steerbar keeps running.
 //!
-//! Lee órdenes y escribe novedades, una línea JSON por cada una.
+//! It reads commands and writes news, one JSON line for each.
 
 use std::env;
 use std::error::Error;
-use std::ffi::CString;
 use std::io::{self, BufRead};
 use std::path::Path;
 use std::process;
@@ -16,8 +15,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::engine::{Engine, RATE, hints};
-use super::{LIBRARY, mic};
+use super::engine::Engine;
+use super::install::{Motor, PAUSES, TINY};
+use super::tiny::Tiny;
+use super::{Hears, LIBRARY, RATE, install, mic};
 
 /// Si no se usa en este rato, se cierra y suelta la memoria
 const IDLE: Duration = Duration::from_secs(180);
@@ -67,7 +68,7 @@ struct Inner {
     step: Step,
     /// Cambia con cada dictado, para que el micrófono del anterior no se cuele en este
     turn: u64,
-    words: CString,
+    words: Vec<String>,
     samples: Vec<f32>,
 }
 
@@ -82,11 +83,11 @@ impl Ear {
     }
 
     /// Enciende el micrófono en cuanto llega la orden, aunque el motor aún se esté cargando
-    fn start(self: &Arc<Self>, words: &[String]) {
+    fn start(self: &Arc<Self>, words: Vec<String>) {
         let mut inner = self.lock();
         inner.turn += 1;
         let turn = inner.turn;
-        *inner = Inner { step: Step::Listening, turn, words: hints(words), samples: vec![0.0; LEAD] };
+        *inner = Inner { step: Step::Listening, turn, words, samples: vec![0.0; LEAD] };
         drop(inner);
         self.news.notify_all();
         let ear = self.clone();
@@ -138,14 +139,14 @@ pub fn run(dir: &Path) {
 }
 
 fn work(dir: &Path) -> Result<(), Box<dyn Error>> {
-    let library = dir.canonicalize()?.join(LIBRARY);
-    env::set_current_dir(dir)?;
+    let (model, language) = install::chosen(dir).ok_or("no hay ningún modelo")?;
+    let (home, shared) = (install::home(dir, model), install::shared(dir, model));
     let ear = Arc::new(Ear::default());
     let orders = ear.clone();
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             match serde_json::from_str(&line) {
-                Ok(Order::Start { words }) => orders.start(&words),
+                Ok(Order::Start { words }) => orders.start(words),
                 Ok(Order::Stop) => {
                     thread::sleep(TAIL);
                     orders.set(|i| if i.step == Step::Listening { i.step = Step::Ending });
@@ -157,7 +158,14 @@ fn work(dir: &Path) -> Result<(), Box<dyn Error>> {
         // Steerbar se ha cerrado
         process::exit(0);
     });
-    let engine = Engine::load(&library)?;
+    let engine: Box<dyn Hears> = match model.motor {
+        Motor::Tiny => Box::new(Tiny::load(&home.join(TINY), &shared.join(PAUSES), language)?),
+        Motor::Sherpa => {
+            let library = shared.canonicalize()?.join(LIBRARY);
+            env::set_current_dir(home)?;
+            Box::new(Engine::load(&library)?)
+        }
+    };
     loop {
         let inner = ear.lock();
         let (inner, idle) = ear.news.wait_timeout_while(inner, IDLE, |i| i.step == Step::Waiting).unwrap_or_else(|e| e.into_inner());
@@ -166,13 +174,13 @@ fn work(dir: &Path) -> Result<(), Box<dyn Error>> {
         }
         let turn = inner.turn;
         drop(inner);
-        dictate(&engine, &ear, turn);
+        dictate(&*engine, &ear, turn);
     }
 }
 
 /// Un dictado. El modelo necesita la frase entera, así que se vuelve a escuchar cada poco y el
 /// texto se va corrigiendo; en las pausas largas se da por bueno lo que ya hay.
-fn dictate(engine: &Engine, ear: &Ear, turn: u64) {
+fn dictate(engine: &dyn Hears, ear: &Ear, turn: u64) {
     let mut before = String::new();
     let mut piece: Vec<f32> = Vec::new();
     let mut shown = String::new();
@@ -221,7 +229,12 @@ fn dictate(engine: &Engine, ear: &Ear, turn: u64) {
 }
 
 fn join(before: &str, text: &str) -> String {
-    if before.is_empty() || text.is_empty() { format!("{before}{text}") } else { format!("{before} {text}") }
+    // Chinese, Japanese, Thai and their neighbours don't put spaces between words
+    let together = |c: char| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
+    match (before.chars().next_back(), text.chars().next()) {
+        (Some(a), Some(b)) if !together(a) && !together(b) => format!("{before} {text}"),
+        _ => format!("{before}{text}"),
+    }
 }
 
 const FRAME: usize = RATE / 50;
@@ -295,6 +308,11 @@ mod tests {
         assert!((11.3..12.1).contains(&middle), "{middle}: la del primer tercio no cuenta, que deja un trozo muy corto");
         assert_eq!(at(&sound(&[4.0, -0.1, 12.0])), None, "un hueco entre palabras no es una pausa");
         assert!(at(&sound(&[21.0, -0.1, 4.0])).is_some_and(|c| (21.0..21.1).contains(&c)), "sin pausas, por lo más callado");
+    }
+
+    #[test]
+    fn pieces_are_joined_the_way_each_language_does() {
+        assert_eq!((join("Hola.", "Haz esto"), join("", "Hola"), join("你好。", "再见")), ("Hola. Haz esto".into(), "Hola".into(), "你好。再见".into()));
     }
 
     #[test]

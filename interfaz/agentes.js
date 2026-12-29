@@ -3,12 +3,12 @@
    Claude y ChatGPT vienen con Steerbar. A los demás los trae un plugin cada uno, y para el resto de
    la tarjeta son iguales: un botón, un color, sus conversaciones y lo que se puede hacer con él. */
 
-/* `own`: es de los de casa y tiene su ventana en este ordenador. `can`: lo que se puede hacer desde
-   aquí, que es escribirle (`write`) y empezar conversaciones (`new`). Ninguno sale de la lista
-   aunque se apague su plugin, porque lo demás los nombra por su puesto en ella. */
+/* `own`: it is built in and has its window on this computer. `can`: what can be done from here, which is
+   writing to it (`write`) and starting conversations (`new`). `on`: whether Steerbar follows it. None leaves
+   the list even when turned off, because everything else refers to them by their position in it. */
 const APPS = [
-  { id: 'claude', name: 'Claude', color: '#ffad83', own: true, can: ['write', 'new'] },
-  { id: 'chatgpt', name: 'ChatGPT', color: '#82b7ff', own: true, can: ['write', 'new'] },
+  { id: 'claude', name: 'Claude', color: '#ffad83', own: true, on: true, can: ['write', 'new'] },
+  { id: 'chatgpt', name: 'ChatGPT', color: '#82b7ff', own: true, on: true, can: ['write', 'new'] },
 ]
 const PLAIN = '#b4b4b4'      // el de uno que no dice su color
 const may = (a, what) => APPS[a].can.includes(what)
@@ -35,9 +35,16 @@ function seat(id) {
 const appOf = s => seat(s?.app)
 const appOfId = id => appOf(sessions.get(id))
 
-/* Los que hay encendidos, según el núcleo, y en su mismo orden */
+/* Which built-in ones are on, according to the core, and the state of what Steerbar adds to them */
+function setHouse(m) {
+  for (const one of APPS) if (one.own) one.on = m.agents?.[one.id] !== false
+  plugin = m.plugin
+  gpt = m.chatgpt
+}
+
+/* The plugins that are on, according to the core, and in the same order */
 function setAgents(list) {
-  for (const app of APPS) app.on = false
+  for (const app of APPS) if (!app.own) app.on = false
   let place = APPS.filter(app => app.own).length
   for (const { id, name, color, icon, can, print } of list) {
     const a = seat(id), app = APPS[a]
@@ -51,22 +58,36 @@ function setAgents(list) {
   }
 }
 
-/* Cuáles se ven en la barra. De los de casa manda si están en este ordenador (`devices`); de los
-   demás, que su plugin esté encendido. Uno con una conversación abierta se ve siempre. */
+/* Which ones show on the bar. One that is off, never. For the built-in ones it depends on whether they are on
+   this computer (`devices`), and one with an open conversation always shows. */
 function syncApps() {
   APPS.forEach((one, a) => {
-    if (one.own && !devices) return
     const st = state[a]
+    if (one.own && !one.on) return buttonOf(a).hidden = true
+    if (one.own && !devices) return buttonOf(a).hidden = false
     buttonOf(a).hidden = !(ofApp(a).some(s => s.online) || (one.own
       ? devices[one.id] || st.draft || st.pinned || st.notices.some(needsReply) || (one.id === 'claude' ? plugin === 'ok' : gpt.hooks !== 'none')
       : one.on))
   })
-  if (buttonOf(app).hidden && !input.value && !panel) {
+  const off = APPS[app].own && !APPS[app].on
+  if (buttonOf(app).hidden && (off || !input.value && !panel)) {
     const first = connected()[0]
-    if (first !== undefined) { app = first; input.value = state[first].draft }
+    if (first !== undefined) { state[app].draft = input.value; app = first; input.value = state[first].draft }
   }
 }
 const connected = () => APPS.map((_, a) => a).filter(a => !buttonOf(a).hidden)
+/* With only one there is nothing to choose from: when collapsed, hovering shows nothing else */
+const alone = () => !!devices && connected().length <= 1
+
+/* Which one the card opens with: the one waiting for you; otherwise, the last one you looked at and, just after
+   opening, the one with the most recent conversation */
+let looked = false
+function lastUsed() {
+  const all = connected(), waits = all.filter(a => state[a].notices.some(needsReply)), when = a => Math.max(0, ...ofApp(a).map(s => s.turn?.at ?? 0))
+  if (waits.length) return waits.includes(app) ? app : waits[0]
+  if (looked && all.includes(app)) return app
+  return all.sort((x, y) => when(y) - when(x) || (y === app) - (x === app))[0]
+}
 
 /* Viste la tarjeta, o la isla de al lado, con el color de un agente y con la apariencia elegida */
 function dress(node, a) {

@@ -54,7 +54,7 @@ const isUnlinked = s => (plugin === 'ok' || !!s?.terminal) && !!s?.local && s.on
 const isApart = s => isUnlinked(s) || (!!s?.terminal && !!s.local && s.online)
 const whyUnlinked = s => tr(s.blocked ? s.terminal ? 'notice.blocked' : 'notice.blockedApp' : !s.terminal ? 'notice.unlinked' : plugin === 'ok' ? 'notice.unlinkedTerminal' : 'notice.unconnected')
 function explainUnlinked(a, s) {
-  if (!isUnlinked(s) || explained.has(called(s)) || !kept || resting || state[a].notices.some(n => n.type === 'ack')) return
+  if (!isUnlinked(s) || explained.has(called(s)) || !kept || state[a].notices.some(n => n.type === 'ack')) return
   explained.add(called(s))
   const text = () => whyUnlinked(s)
   pop(a, { type: 'ack', session: s.id, message: '', status: '', text, from: null, bad: false }, reading(text()))
@@ -77,39 +77,42 @@ function finished(a, s) {
   if (s.turn.reason === 'aborted' || s.auto) return
   const bad = s.turn.reason !== 'answer'
   const n = pop(a, { type: 'done', session: s.id, turn: s.turn.id, bad, refused: s.turn.reason === 'refusal', text: s.final?.text ?? '', far: false })
-  if (bad) glance(n)
-  else n.queue = ++resultNumber
+  n.queue = ++resultNumber
   if (a === app && !opened && front !== APPS[a].id) glow = { id: s.turn.id, session: s.id, color: bad ? WRONG : types.done.accent }
   if (a !== app || s !== shown(a)) unseen.add(s.id)
 }
 
-/* Los fallos y rechazos se mantienen en la tarjeta. Los éxitos tienen su propia isla. */
-const GLANCE = 30000
-function glance(n, ms = GLANCE) {
-  n.timer = setTimeout(() => { if (opened) return glance(n, 2000); n.far = true; refresh() }, ms)
-}
-const showsDone = (n, s) => n.bad && sessions.has(n.session) && (n.session === s?.id ? panel !== 'final' : !n.far)
+/* What finishes gets its own island. The card only keeps the failure that was already there when Steerbar
+   opened. */
+const showsDone = (n, s) => n.far && n.bad && n.session === s?.id && panel !== 'final'
 
 /* La cola vive en los avisos de cada turno. Al reconectar no se vuelve a anunciar el historial.
    Presentar una respuesta nunca cambia la pestaña, el proveedor ni el destino del borrador. */
-let resultNumber = 0, result = null, resultTimer = 0, replying = false
+let resultNumber = 0, result = null, resultAt = 0
 const resultText = s => s?.final?.text || (s?.textTurn === s?.turn?.id ? s?.text : '') || ''
 
-function finishReading() {
-  if (!result) return
-  const selection = getSelection()
-  if (detail.matches(':hover, :focus-within') || (!selection.isCollapsed && detail.contains(selection.anchorNode))) {
-    resultTimer = setTimeout(finishReading, 2000)
-    return
-  }
-  openPanel('')
+/* What is said when it finishes without writing anything: how it went, with what is known */
+function silence(s) {
+  const { at, end, reason } = s.turn, done = s.tasks.filter(t => t.status === 'completed').length
+  return [
+    tr({ answer: 'answer.silent', refusal: 'answer.silentRefusal' }[reason] ?? 'answer.silentError'),
+    at > 0 && end - at >= 1000 && tr('answer.took', { time: clock(end - at) }),
+    s.tasks.length > 0 && !s.more && tr('answer.plan', { done, total: s.tasks.length }),
+  ].filter(Boolean).join(' ')
 }
 
+/* The ones waiting for you to see them, in order of arrival */
+const results = () => state.flatMap(st => st.notices).filter(n => {
+  const s = n.queue && sessions.get(n.session)
+  return s && s.turn?.id === n.turn && s.status === 'idle'
+}).sort((x, y) => x.queue - y.queue)
+
+/* With `defer` it comes back later. Otherwise, you have already seen it. */
 function leaveResult(defer = false) {
   if (!result) return
-  clearTimeout(resultTimer)
   if (!defer) {
     result.queue = 0
+    unseen.delete(result.session)
     if (glow?.session === result.session && glow.id === result.turn) glow = null
   }
   result = null
@@ -117,22 +120,37 @@ function leaveResult(defer = false) {
   drawn.panel = ''
 }
 
+/* It stays until you close it, reply or something needs your answer. The rest queue behind it, and you can move
+   on to the next one without closing this one. */
+function nextResult() {
+  const last = result
+  leaveResult(true)
+  last.queue = ++resultNumber
+  refresh()
+}
+function dropResults() {
+  for (const n of results()) n.queue = 0
+  leaveResult()
+}
+
 function presentResult() {
-  let next = null, blocked = false
-  for (const st of state) for (const n of st.notices) {
-    if (needsReply(n)) blocked = true
-    if (!n.queue) continue
-    const s = sessions.get(n.session)
-    if (s?.turn?.id !== n.turn || s.status !== 'idle') continue
-    if (!next || n.queue < next.queue) next = n
-  }
+  const next = results()[0], blocked = state.some(st => st.notices.some(needsReply))
   if (result && (blocked || result !== next)) leaveResult(blocked)
-  if (!next || blocked || panel || replying || offline || talk.on || talk.ending || input.value || here() === NEW) return
+  if (!next || blocked || panel || offline || talk.on || talk.ending || input.value || here() === NEW) return
   result = next
   panel = 'result'
   drawn.panel = ''
+  resultAt = performance.now()
   scroll.scrollTop = 0
-  resultTimer = setTimeout(finishReading, reading(resultText(sessions.get(next.session))))
+}
+
+/* The input writes to the conversation on screen, and the result may belong to another one: then its title
+   takes you there, with the result still in front. When collapsed there is no input, so it does too. */
+const resultAway = () => !kept || sessions.get(result.session) !== shown(app)
+function visitResult() {
+  const s = sessions.get(result.session)
+  kept = opened = true
+  go(appOf(s), keyOf(s))
 }
 
 /* Al reabrir Steerbar, la respuesta con la que acabó cada conversación vuelve a estar */

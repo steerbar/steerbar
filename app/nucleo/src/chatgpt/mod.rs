@@ -43,10 +43,18 @@ pub fn follow(hub: &Hub, aside: impl Fn(&str, bool)) {
     let tell = hub.teller();
     let mut known = settings();
     note(&format!("ChatGPT: {}", if home.join("sessions").is_dir() { "sus conversaciones están en este ordenador" } else { "no está instalado o no se ha usado" }));
-    let mut chats = Chats::new(home);
+    let mut following: Option<Chats> = None;
     let mut count = [0; 3];
     let mut checked = Instant::now();
     loop {
+        if !hub.follows("chatgpt") {
+            if let Some(mut chats) = following.take() {
+                chats.leave(hub, &aside);
+            }
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        let chats = following.get_or_insert_with(|| Chats::new(home.clone()));
         let busy = chats.look(hub, &aside);
         if count != chats.count() {
             count = chats.count();
@@ -138,6 +146,16 @@ impl Chats {
         busy
     }
 
+    /// It has been turned off: whatever is still in ChatGPT's queue is withdrawn, so it isn't sent later
+    fn leave(&mut self, hub: &Hub, aside: &impl Fn(&str, bool)) {
+        for (id, chat) in &mut self.open {
+            chat.withdraw(hub, &self.queue, id, |_| true, "has apagado ChatGPT en Steerbar");
+            if std::mem::take(&mut chat.driving) {
+                aside(id, false);
+            }
+        }
+    }
+
     /// Las que ChatGPT tiene cargadas, las que se enseñan y las que no se encuentran
     fn count(&self) -> [usize; 3] {
         [self.open.values().filter(|c| c.loaded).count() + self.missing.len(), self.open.values().filter(|c| c.online).count(), self.missing.len()]
@@ -158,7 +176,11 @@ impl Chats {
             return false;
         }
         let state = story.state(&family.iter().map(|id| &self.open[id].story).collect::<Vec<_>>());
-        let pictures: Vec<Picture> = std::iter::once(id).chain(family.iter().map(String::as_str)).flat_map(|id| self.open.get_mut(id).map(|c| std::mem::take(&mut c.story.pictures)).unwrap_or_default()).collect();
+        let mut pictures: Vec<Picture> = std::iter::once(id).chain(family.iter().map(String::as_str)).flat_map(|id| self.open.get_mut(id).map(|c| std::mem::take(&mut c.story.pictures)).unwrap_or_default()).collect();
+        // Only the ones that are shown, and in order: the core keeps a few and drops the oldest first
+        let place = |p: &Picture| state["images"].as_array().and_then(|all| all.iter().position(|i| i["id"] == *p.id));
+        pictures.retain(|p| place(p).is_some());
+        pictures.sort_by_key(place);
         let chat = self.open.get_mut(id).expect("está en la lista");
         chat.tell(hub, id, state, pictures);
         chat.post(hub, &self.queue, id);

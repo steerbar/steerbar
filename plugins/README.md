@@ -30,7 +30,7 @@ To make a theme, go straight to [THEMES.md](THEMES.md).
 ## Your first one, in two minutes
 
 1. Copy `ejemplos/eco` wherever you like and put `kit/steerbar.mjs` inside. `node plugins/montar.mjs --ejemplos` does it for you too, and leaves the examples in `plugins/listos`.
-2. In Steerbar, go to **＋ › Plugins › Open plugins folder** and copy your `eco` folder there.
+2. In Steerbar, go to **Settings › Plugins › Add plugin › Open plugins folder** and copy your `eco` folder there.
 3. Go back to **Plugins**, click **Eco** and then **Turn on**.
 4. Eco is on the bar now. Write something to it: it shows you a plan, asks for your permission and answers. It speaks Spanish, so that’s a good first thing to change.
 
@@ -61,7 +61,7 @@ Now open `eco.mjs` and change what it does. Every time you change something, Ste
 | `id` | Its internal name: 2 to 32 lowercase letters, digits or hyphens, starting with a letter. You can’t use `claude`, `chatgpt`, `codex`, `nueva`, `ventana` or `steerbar`. Required |
 | `name` | What it’s called. Required |
 | `version`, `author`, `description`, `homepage` | What people see before they turn it on. The page has to start with `https://` |
-| `translations` | The `name` and the `description` in other languages, by language code: `{ "es": { "name": "…", "description": "…" } }`. The plugins panel uses the ones for the language Steerbar is in and, if one is missing, the ones above. On the bar, an agent always goes by its `name`. Up to version 1.0.1, Steerbar always uses the ones above |
+| `translations` | The `name` and the `description` in other languages, by language code: `{ "es": { "name": "…", "description": "…" } }`. Settings uses the ones for the language Steerbar is in and, if one is missing, the ones above. On the bar, an agent always goes by its `name`. Up to version 1.0.1, Steerbar always uses the ones above |
 | `run` | The program and its arguments. Steerbar looks for it in the plugin’s folder first, and then on the computer: `["node", "eco.mjs"]`, `["py", "-3", "diario.py"]` or `["my-program"]` |
 | `agent.icon` | An svg, png, jpg or webp image of up to 128 KB. An svg drawn with `currentColor` takes the agent’s color |
 | `agent.color` | The agent’s color. It has to be visible on a dark card |
@@ -69,7 +69,7 @@ Now open `eco.mjs` and change what it does. Every time you change something, Ste
 | `listens` | `true` if it wants to know what the other agents are doing |
 | `skins` | The files of its themes |
 
-If something is wrong, Steerbar doesn’t open the plugin and says what it is in the plugins panel.
+If something is wrong, Steerbar doesn’t open the plugin and says what it is in **Settings › Plugins**.
 
 ## An agent
 
@@ -209,7 +209,7 @@ A conversation brings the same things an agent reports, plus `id`, `app` (whose 
 
 ## In the card’s language
 
-What your plugin reports is read on the card, next to everything else. `app.language` tells you which language the card is in: the one the person has chosen in **Options** or, if it’s set to automatic, the one Windows uses. The plugin’s own name and description are translated separately, in `translations`, inside `steerbar.json`.
+What your plugin reports is read on the card, next to everything else. `app.language` tells you which language the card is in: the one the person has chosen in **Settings** or, if it’s set to automatic, the one Windows uses. The plugin’s own name and description are translated separately, in `translations`, inside `steerbar.json`.
 
 ```js
 const texts = { en: 'Nothing to do', es: 'Nada pendiente' }
@@ -235,7 +235,7 @@ In Python they have the same names. In Rust it’s `app.language()`, and the cha
 
 ## When something doesn’t work
 
-- **The plugins panel** says what’s wrong: what fails in its `steerbar.json`, or the error it closed with.
+- **Settings › Plugins** says what’s wrong: what fails in its `steerbar.json`, or the error it closed with.
 - **`~/.steerbar/plugins-datos/<id>/registro.txt`** keeps what your program prints and its errors.
 - If it closes on its own, Steerbar opens it again after 1, 5, 15 and 30 seconds. After that it stops trying, and it can be reopened by hand.
 
@@ -281,5 +281,7 @@ New kinds of lines may arrive over time. **Skip the ones you don’t know.**
 node plugins/montar.mjs              builds them and leaves them in plugins/listos
 node plugins/montar.mjs --instalar   and also puts them in the Steerbar on this computer
 ```
+
+**Add**, in **Settings › Plugins**, downloads the ones in the published release and checks the file byte by byte. When you publish new ones, change `PACK`, `SIZE` and `SHA256` in `app/nucleo/src/addons/store.rs` to match.
 
 The tests: `cargo test` in this folder.

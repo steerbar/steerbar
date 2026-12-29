@@ -317,6 +317,41 @@ fn dos_con_el_mismo_nombre_no_se_pisan_y_uno_roto_no_estorba() {
 }
 
 #[test]
+fn removing_it_takes_its_folder_its_data_and_its_theme() {
+    let place = place("quitar", "eco");
+    fs::write(place.home.join("plugins/eco/tema.json"), json!({ "id": "noche", "name": "Noche", "all": {} }).to_string()).unwrap();
+    let mut with = manifest("eco");
+    with["skins"] = json!(["tema.json"]);
+    fs::write(place.home.join("plugins/eco/steerbar.json"), with.to_string()).unwrap();
+    place.addons.start();
+    place.addons.wish(&wish("on", "eco")).unwrap();
+    place.until("se abra", |p| p.one()["state"] == "on");
+    place.addons.wish(&wish("skin", "eco/noche")).unwrap();
+    assert!(place.home.join("plugins-datos/eco").is_dir());
+
+    let state = place.addons.wish(&wish("remove", "eco")).unwrap();
+    assert_eq!((state["all"].clone(), state["agents"].clone(), state["chosen"].clone()), (json!([]), json!([]), json!("")));
+    assert!(!place.home.join("plugins/eco").exists() && !place.home.join("plugins-datos/eco").exists());
+    assert_eq!(place.hub.watch().0["sessions"], json!([]), "nothing it reported is left");
+    let saved: Value = serde_json::from_slice(&fs::read(place.home.join(FILE)).unwrap()).unwrap();
+    assert_eq!(saved, json!({ "on": {}, "skin": "" }));
+    assert!(place.addons.wish(&wish("remove", "eco")).is_err(), "it's no longer there");
+}
+
+/// People developing one usually have a link there pointing to where they work
+#[cfg(windows)]
+#[test]
+fn removing_a_link_to_another_folder_removes_only_the_link() {
+    let place = place("acceso", "eco");
+    let (here, work) = (place.home.join("plugins").join("eco"), place.home.join("trabajo"));
+    fs::rename(&here, &work).unwrap();
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&here).arg(&work).output().unwrap().status.success());
+    place.addons.start();
+    assert_eq!(place.addons.wish(&wish("remove", "eco")).unwrap()["all"], json!([]));
+    assert!(!here.exists() && work.join("steerbar.json").is_file());
+}
+
+#[test]
 fn una_apariencia_se_elige_y_se_recuerda() {
     let p = place("apariencia", "eco");
     let folder = p.home.join("plugins/ropa");
