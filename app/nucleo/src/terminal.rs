@@ -701,6 +701,8 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let to = server.local_addr().unwrap().port();
         let client = std::net::TcpStream::connect(("127.0.0.1", to)).unwrap();
+        // Windows no la muestra como conexión establecida hasta que se acepta el extremo del servidor.
+        let (_server_side, _) = server.accept().unwrap();
         let from = client.local_addr().unwrap().port();
         assert_eq!(system::caller(from, to), Some(std::process::id()));
         assert_eq!(system::caller(from, to ^ 1), None);

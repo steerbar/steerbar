@@ -203,8 +203,9 @@ impl Voice {
     }
 
     fn remove(&self, model: &Model) -> Result<(), String> {
+        let attempt = install::remover(&dir(), model);
         for _ in 0..30 {
-            match install::remove(&dir(), model) {
+            match attempt() {
                 Err(e) => {
                     note(&format!("Quitar el dictado: {e}"));
                     thread::sleep(std::time::Duration::from_millis(100));

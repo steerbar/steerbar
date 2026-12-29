@@ -250,26 +250,35 @@ pub fn install(dir: &Path, model: &'static Model, language: &str, stop: &AtomicB
 }
 
 /// Removes a model. When it's the last one on its engine, the files they shared go too.
+#[cfg(test)]
 pub fn remove(dir: &Path, model: &Model) -> io::Result<()> {
+    remover(dir, model)()
+}
+
+/// The same, to be tried as many times as needed. Where everything is gets worked out only once: after an attempt
+/// that fails halfway its mark is gone, and the one from 1.0.2 would no longer know it is loose.
+pub fn remover(dir: &Path, model: &Model) -> impl Fn() -> io::Result<()> + use<> {
     let others = |same: bool| MODELS.iter().any(|m| m.id != model.id && (!same || m.motor == model.motor) && is_ready(dir, m));
     let (last, last_of_motor) = (!others(false), !others(true));
-    let (home, common) = (home(dir, model), shared(dir, model));
-    unmark(&home)?;
-    if last_of_motor {
-        unmark(&common)?;
-    }
-    if last {
-        return erase(dir);
-    }
-    if home == dir {
-        // The one from 1.0.2 is loose, next to the folders of the others
-        for file in fs::read_dir(dir)?.flatten().map(|f| f.path()).filter(|f| f.is_file() && !f.ends_with(CHOSEN)) {
-            fs::remove_file(file)?;
+    let (home, common, dir) = (home(dir, model), shared(dir, model), dir.to_owned());
+    move || {
+        unmark(&home)?;
+        if last_of_motor {
+            unmark(&common)?;
         }
-        return Ok(());
+        if last {
+            return erase(&dir);
+        }
+        if home == dir {
+            // The one from 1.0.2 is loose, next to the folders of the others
+            for file in fs::read_dir(&dir)?.flatten().map(|f| f.path()).filter(|f| f.is_file() && !f.ends_with(CHOSEN)) {
+                fs::remove_file(file)?;
+            }
+            return Ok(());
+        }
+        erase(&home)?;
+        if last_of_motor { erase(&common) } else { Ok(()) }
     }
-    erase(&home)?;
-    if last_of_motor { erase(&common) } else { Ok(()) }
 }
 
 /// Before deleting anything: what is left half deleted must not look complete
@@ -487,6 +496,23 @@ mod tests {
         assert!(!dir.join("onnxruntime.dll").exists() && !dir.join("encoder.int8.onnx").exists() && chosen(&dir).unwrap().1 == "es");
         remove(&dir, light).unwrap();
         assert!(!dir.exists(), "removing the last one removes everything");
+    }
+
+    /// The one from 1.0.2, when the process that was dictating takes a moment to let go of its engine
+    #[cfg(windows)]
+    #[test]
+    fn a_removal_that_fails_halfway_is_finished_on_the_next_attempt() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = place("ocupado", &["completo", "decoder.int8.onnx", "encoder.int8.onnx", "joiner.int8.onnx", "onnxruntime.dll", "sherpa-onnx-c-api.dll", "tokens.txt", "pausas/completo", "en-es-it-pt/completo"]);
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("onnxruntime.dll")).unwrap();
+        let attempt = remover(&dir, Model::find(FIRST).unwrap());
+        assert!(attempt().is_err(), "its engine is still open");
+        drop(held);
+        attempt().unwrap();
+        assert_eq!(ready(&dir), ["en-es-it-pt"], "the other one stays");
+        let loose: Vec<_> = fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().is_file()).map(|f| f.file_name()).collect();
+        assert!(loose.is_empty(), "left behind: {loose:?}");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
