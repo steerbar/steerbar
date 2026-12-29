@@ -30,7 +30,7 @@ use crate::hub::{Hub, TextPart};
 use crate::link::{self, dir};
 use crate::score::Scores;
 use crate::voice::{Voice, Wish};
-use crate::{Shell, chatgpt, note, plugin, terminal};
+use crate::{Shell, agents, chatgpt, note, pictures, plugin, terminal};
 
 pub struct App {
     pub hub: Arc<Hub>,
@@ -88,11 +88,13 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/known", post(plugin_known))
         .route("/inbox", post(plugin_inbox))
         .route("/result", post(plugin_result))
-        .route("/request", post(plugin_request))
-        .route("/request/close", post(plugin_close))
         .route("/image", post(plugin_image))
         .route("/aside", post(plugin_aside))
         .route("/bye", post(plugin_bye))
+        .route_layer(middleware::from_fn_with_state(app.clone(), only_followed))
+        // These two also work for ChatGPT's permissions
+        .route("/request", post(plugin_request))
+        .route("/request/close", post(plugin_close))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), only_plugin));
     let ui = Router::new()
@@ -104,6 +106,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/forget", post(ui_forget))
         .route("/shell", post(ui_shell))
         .route("/voice", post(ui_voice))
+        .route("/agent", post(ui_agent))
         .route("/plugin", post(ui_plugin))
         .route("/tabs", post(ui_tabs))
         .route("/image/{id}", get(ui_image))
@@ -143,6 +146,12 @@ async fn only_local(State(app): Shared, request: Request, next: Next) -> Respons
 
 async fn only_plugin(State(app): Shared, request: Request, next: Next) -> Response {
     guard(&app.plugin_token, request, next).await
+}
+
+/// With Claude turned off, a plugin still loaded in an open conversation reports nothing: it is cut off without
+/// being read
+async fn only_followed(State(app): Shared, request: Request, next: Next) -> Response {
+    if app.hub.follows("claude") { next.run(request).await } else { StatusCode::FORBIDDEN.into_response() }
 }
 
 async fn only_ui(State(app): Shared, request: Request, next: Next) -> Response {
@@ -221,9 +230,10 @@ struct Update {
     text: Option<TextPart>,
 }
 
-/// Los nombres con `:` son de los plugins de Steerbar, que no entran por aquí
+/// Names with `:` belong to Steerbar's plugins, which don't come in through here. Without a name it isn't any:
+/// the previous plugin used that for the conversation between a `/clear` or a `/resume` and the first message.
 fn reserved(id: &str) -> bool {
-    id.contains(':')
+    id.trim().is_empty() || id.contains(':')
 }
 
 async fn plugin_state(State(app): Shared, ConnectInfo(from): Caller, Json(mut u): Json<Update>) -> Response {
@@ -320,7 +330,7 @@ async fn plugin_image(State(app): Shared, ConnectInfo(from): Caller, Query(of): 
         return StatusCode::FORBIDDEN.into_response();
     }
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if !matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+    if !pictures::is_picture(mime) {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
     Json(json!({ "stored": app.hub.add_image(&of.session, &of.id, mime, bytes) })).into_response()
@@ -380,6 +390,7 @@ async fn ui_events(State(app): Shared) -> Response {
 
 fn with_shell(app: &App, mut hello: Value) -> String {
     hello["shell"] = app.shell.is_some().into();
+    hello["agents"] = agents::all(&app.hub);
     hello["plugin"] = plugin::state().into();
     hello["chatgpt"] = chatgpt::settings();
     hello["version"] = env!("CARGO_PKG_VERSION").into();
@@ -432,7 +443,8 @@ async fn ui_new(State(app): Shared, Json(s): Json<Start>) -> Response {
 
 async fn ui_score(State(app): Shared, Json(of): Json<Of>) -> Response {
     let Some(transcript) = app.hub.transcript(&of.session) else { return StatusCode::NOT_FOUND.into_response() };
-    let count = move || app.scores.lock().unwrap_or_else(|e| e.into_inner()).of(FilePath::new(&transcript));
+    let meter = app.hub.cost(&of.session);
+    let count = move || app.scores.lock().unwrap_or_else(|e| e.into_inner()).of(FilePath::new(&transcript), meter);
     match tokio::task::spawn_blocking(count).await {
         Ok(score) => Json(score).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -465,20 +477,34 @@ async fn ui_voice(State(app): Shared, Json(wish): Json<Wish>) -> Response {
 }
 
 #[derive(Deserialize)]
+struct Agent {
+    id: String,
+    on: bool,
+}
+
+/// Turns a built-in agent on or off
+async fn ui_agent(State(app): Shared, Json(a): Json<Agent>) -> Response {
+    let done = agents::switch(&app.hub, &dir(), &a.id, a.on);
+    // Even if something failed, it may have changed
+    let news = agents::news(&app.hub);
+    app.hub.teller()(news.clone());
+    outcome(done.map(|()| news))
+}
+
+#[derive(Deserialize)]
 struct Plugin {
     app: String,
     install: bool,
     waiting: Option<String>,
 }
 
-/// Conecta o desconecta una aplicación, cuando el usuario lo pulsa
+/// Adds or removes something of Steerbar's in an application, when the user clicks it
 async fn ui_plugin(Json(p): Json<Plugin>) -> Response {
     let (name, done) = match (&*p.app, p.install) {
         ("chatgpt", true) => ("Avisos de permiso de ChatGPT", chatgpt::hook::install(p.waiting.as_deref())),
         ("chatgpt", false) => ("Avisos de permiso de ChatGPT", chatgpt::hook::remove()),
         ("chatgpt-plan", on) => ("Plan de ChatGPT", chatgpt::plan::set(on)),
         ("claude", true) => ("Plugin de Claude", plugin::install()),
-        ("claude", false) => ("Plugin de Claude", plugin::remove()),
         _ => return outcome(Err("Esa aplicación no se conecta desde aquí")),
     };
     note(&format!("{name}, {}: {}", if p.install { "poner" } else { "quitar" }, done.as_ref().map_or_else(ToString::to_string, |()| "hecho".to_owned())));
@@ -523,7 +549,13 @@ async fn ui_tabs(Json(t): Json<Tabs>) -> Response {
 }
 
 async fn ui_image(State(app): Shared, Path(id): Path<String>) -> Response {
-    match app.hub.image(&id) {
+    let mut found = app.hub.image(&id);
+    if found.is_none() {
+        // It can take a while: a long conversation is hundreds of megabytes
+        let again = move || { pictures::recover(&app.hub, &id); app.hub.image(&id) };
+        found = tokio::task::spawn_blocking(again).await.ok().flatten();
+    }
+    match found {
         Some(image) => ([(header::CONTENT_TYPE, image.mime.clone())], image.bytes.clone()).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -577,9 +609,11 @@ files! {
     "actividad.js" => "text/javascript; charset=utf-8",
     "dibujo.js" => "text/javascript; charset=utf-8",
     "paneles.js" => "text/javascript; charset=utf-8",
+    "ajustes.js" => "text/javascript; charset=utf-8",
     "ventana.js" => "text/javascript; charset=utf-8",
     "hud.js" => "text/javascript; charset=utf-8",
     "sitio.js" => "text/javascript; charset=utf-8",
+    "pistas.js" => "text/javascript; charset=utf-8",
     "partida.js" => "text/javascript; charset=utf-8",
     "voz.js" => "text/javascript; charset=utf-8",
     "plugins.js" => "text/javascript; charset=utf-8"
@@ -629,6 +663,22 @@ mod tests {
         }
     }
 
+    fn app(shell: Option<Shell>) -> App {
+        let hub: Arc<Hub> = Arc::default();
+        let addons = Addons::new(hub.clone(), "no-hay".into());
+        App { hub, addons, voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() }
+    }
+
+    /// Every route of the plugin goes through `is_theirs`
+    #[test]
+    fn the_plugin_reports_nothing_without_naming_its_session() {
+        let (app, from) = (app(None), SocketAddr::from(([127, 0, 0, 1], 1)));
+        for nobody in ["", " ", "eco:1"] {
+            assert!(!app.is_theirs(nobody, from) && !app.may_touch(nobody, from), "«{nobody}»");
+        }
+        assert!(!reserved("98a30b82-32fe-4cad"));
+    }
+
     #[test]
     fn demo_se_quita_con_ambos_finales_de_linea() {
         for ending in ["\n", "\r\n"] {
@@ -645,9 +695,7 @@ mod tests {
             seen.lock().unwrap().push(order["on"].as_bool().unwrap());
             Ok(json!({}))
         });
-        let hub: Arc<Hub> = Arc::default();
-        let addons = Addons::new(hub.clone(), "no-hay".into());
-        let app = App { hub, addons, voice: Voice::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
+        let app = app(Some(shell));
         let user = |session: &str, id: &str| (session.to_owned(), id.to_owned());
         app.screen(|users| _ = users.insert(user("a", "1")));
         app.screen(|users| _ = users.insert(user("b", "1")));

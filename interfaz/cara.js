@@ -16,7 +16,6 @@ const FaceMotion = (() => {
     question:   { ms: 2250, lag: 35 },
     done:       { ms: 1500, lag: 35 },
     error:      { ms: 1450, lag: 5 },
-    ready:      { ms: 2650, lag: 45 },
     hover:      { ms: 900, lag: 20 },
   }
   const clamp = (x,lo,hi) => Math.min(hi,Math.max(x,lo))
@@ -67,11 +66,6 @@ const FaceMotion = (() => {
    case 'error':
     x=4.2*(p(.06,.12,.125,.20)-p(.14,.21,.23,.30)+.64*p(.24,.31,.32,.40)-.3*p(.33,.41,.42,.49))
     if(eye)h-=.31*p(.04,.12,.36,.52)
-    break
-   case 'ready':
-    x=(eye?5:3.3)*p(.12,.27,.61,.8)
-    y=(eye?-1.5:.4)*p(.12,.27,.61,.8)
-    if(r)h-=.62*p(.36,.405,.42,.47)
     break
    case 'hover':
     if(r)h-=.82*p(.12,.25,.32,.51)

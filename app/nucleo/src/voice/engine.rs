@@ -1,16 +1,18 @@
-//! El motor que pasa la voz a texto: sherpa-onnx, con un modelo de NVIDIA que entiende español.
-//! No va dentro del programa. Se carga de la carpeta donde se haya descargado.
+//! The large engine: sherpa-onnx, with NVIDIA's Parakeet TDT 0.6B v3 model. It isn't part of the program: it is
+//! loaded from the folder it was downloaded to.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::{CStr, CString, c_char, c_float, c_int, c_void};
+use std::fs;
+use std::io;
 use std::mem::offset_of;
 use std::path::Path;
 use std::ptr::null;
 
 use libloading::Library;
 
-/// Muestras por segundo, de un solo canal
-pub const RATE: usize = 16_000;
+use super::{Hears, RATE};
 
 /// Cuánto se empuja hacia las palabras que se esperan. Con más, empieza a oírlas donde no están.
 const PUSH: c_float = 3.0;
@@ -52,6 +54,8 @@ pub struct Engine {
     result: unsafe extern "C" fn(*const c_void) -> *const Text,
     free_result: unsafe extern "C" fn(*const Text),
     close: unsafe extern "C" fn(*const c_void),
+    /// The letters it can write
+    known: HashSet<char>,
     /// Las funciones de arriba valen mientras siga cargada
     _library: Library,
 }
@@ -60,6 +64,7 @@ impl Engine {
     /// Tarda un par de segundos. Los archivos del modelo se buscan en la carpeta actual, porque el
     /// motor no entiende las rutas con acentos.
     pub fn load(library: &Path) -> Result<Self, Box<dyn Error>> {
+        let known = letters(Path::new("tokens.txt"))?;
         let config = Config {
             rate: RATE as c_int,
             features: 80,
@@ -91,6 +96,7 @@ impl Engine {
             }
             Ok(Self {
                 recognizer,
+                known,
                 open: *library.get(c"SherpaOnnxCreateOfflineStreamWithHotwords")?,
                 accept: *library.get(c"SherpaOnnxAcceptWaveformOffline")?,
                 decode: *library.get(c"SherpaOnnxDecodeOfflineStream")?,
@@ -102,8 +108,11 @@ impl Engine {
         }
     }
 
-    /// Lo que se dice en ese audio. `words` son palabras que puede que salgan, separadas por `/`.
-    pub fn hear(&self, samples: &[f32], words: &CStr) -> String {
+}
+
+impl Hears for Engine {
+    fn hear(&self, samples: &[f32], words: &[String]) -> String {
+        let words = hints(words, &self.known);
         unsafe {
             let stream = (self.open)(self.recognizer, words.as_ptr());
             (self.accept)(stream, RATE as c_int, samples.as_ptr(), samples.len() as c_int);
@@ -130,8 +139,38 @@ unsafe fn open(path: &Path) -> Result<Library, libloading::Error> {
     unsafe { Library::new(path) }
 }
 
-/// Las palabras, como las quiere el motor
-pub fn hints(words: &[String]) -> CString {
-    let clean = |w: &String| w.replace(['/', '\0'], " ").trim().to_owned();
-    CString::new(words.iter().map(clean).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("/")).unwrap_or_default()
+/// The letters and digits the model knows
+fn letters(tokens: &Path) -> io::Result<HashSet<char>> {
+    // Pieces starting with `<` are model markers, not text
+    Ok(fs::read_to_string(tokens)?.lines().filter(|l| !l.starts_with('<')).filter_map(|l| l.rsplit_once(' ')).flat_map(|(piece, _)| piece.chars()).filter(|c| c.is_alphanumeric()).collect())
+}
+
+/// The words, the way the engine wants them. If one contains anything the model doesn't know, it drops them all
+/// without a warning: signs and digits are removed, and a word with an unknown letter is left out.
+fn hints(words: &[String], known: &HashSet<char>) -> CString {
+    let clean = |w: &String| {
+        let said = w.replace(|c: char| !c.is_alphabetic() && !known.contains(&c), " ");
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!said.is_empty() && said.chars().all(|c| c == ' ' || known.contains(&c))).then_some(said)
+    };
+    CString::new(words.iter().filter_map(clean).collect::<Vec<_>>().join("/")).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_one_word_does_not_drop_the_other_hints() {
+        let file = std::env::temp_dir().join(format!("voz-{}-tokens.txt", std::process::id()));
+        fs::write(&file, "<unk> 0\n<|es|> 1\n\u{2581}mi 2\nproyecto 3\nClaude 4\nhola 5\n_ 6\n2 7\n<blk> 8\n").unwrap();
+        let mut known = letters(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        assert!(known.contains(&'y') && !known.contains(&'_') && !known.contains(&'\u{2581}') && !known.contains(&'s'));
+        let hints = |words: &[&str], known: &HashSet<char>| hints(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), known).into_string().unwrap();
+        assert_eq!(hints(&["Claude", "mi_proyecto", "hola-2", "a/b", "", "#"], &known), "Claude/mi proyecto/hola 2", "it doesn't know the “b”");
+        assert_eq!(hints(&["Claude", "año", "日本"], &known), "Claude", "an unknown letter only leaves that word out");
+        known.remove(&'2');
+        assert_eq!(hints(&["hola2", "2"], &known), "hola", "some models have no digits");
+    }
 }

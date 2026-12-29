@@ -58,20 +58,27 @@ pub struct App {
 pub const CHATGPT: App = App { id: "chatgpt", name: "ChatGPT", program: "chatgpt.exe", view: page::view, fresh: page::fresh, usage: |_| vec![], live: true, pace: [400, 1000] };
 pub const CLAUDE: App = App { id: "claude", name: "Claude", program: "claude.exe", view: claude::view, fresh: claude::fresh, usage: claude::usage, live: false, pace: [1500, 3000] };
 
-/// Mira las ventanas de una aplicación y le cuenta a la tarjeta las conversaciones que enseñan
+/// While the application is turned on in Steerbar. When off, its windows aren't even looked at.
 pub fn follow(hub: &Hub, app: &'static App) {
-    let mut eyes = match Eyes::open() {
-        Ok(eyes) => eyes,
-        Err(reason) => return note(&format!("Las ventanas de {} no se pueden leer: {reason}", app.name)),
-    };
-    let mut talks: HashMap<isize, Vec<Talk>> = HashMap::new();
-    let (mut before, mut proven, mut nudged) = ("", false, Instant::now());
-    let mut first: Option<First> = None;
-    let mut measured: Option<Instant> = None;
     for old in (0..10).map(|n| format!("claude-{n}.txt")) {
         let _ = fs::remove_file(dir().join(old));
     }
     loop {
+        if hub.follows(app.id) && let Err(reason) = watch(hub, app) {
+            return note(&format!("Las ventanas de {} no se pueden leer: {reason}", app.name));
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Watches its windows and tells the card about the conversations they show, until it is turned off
+fn watch(hub: &Hub, app: &'static App) -> Result<(), String> {
+    let mut eyes = Eyes::open()?;
+    let mut talks: HashMap<isize, Vec<Talk>> = HashMap::new();
+    let (mut before, mut proven, mut nudged) = ("", false, Instant::now());
+    let mut first: Option<First> = None;
+    let mut measured: Option<Instant> = None;
+    while hub.follows(app.id) {
         let start = Instant::now();
         let windows = eyes.windows(app.program);
         let mut seen = if windows.is_empty() { "cerrada" } else { "" };
@@ -212,10 +219,16 @@ pub fn follow(hub: &Hub, app: &'static App) {
         let pause = Duration::from_millis(if first.is_some() || talks.values().flatten().any(|t| !t.letters.is_empty()) { 400 } else { app.pace[usize::from(!moving)] });
         // Leerla la hace trabajar: como mucho, una décima parte del tiempo. Un mensaje tuyo no espera.
         let (since, pause) = (Instant::now(), pause.max(start.elapsed() * 9));
-        while since.elapsed() < pause && !hub.has_mail(app.id) {
+        while since.elapsed() < pause && !hub.has_mail(app.id) && hub.follows(app.id) {
             thread::sleep(Duration::from_millis(100));
         }
     }
+    talks.values_mut().flatten().for_each(|talk| talk.leave(hub));
+    hub.set_writing(app.id, false);
+    if app.live {
+        hub.look_at(String::new());
+    }
+    Ok(())
 }
 
 /// Lo que enseña una ventana, según su título: de «Receta de pan — Claude», «Receta de pan». El signo

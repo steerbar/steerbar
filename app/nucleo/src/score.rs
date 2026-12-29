@@ -41,6 +41,49 @@ pub struct Score {
     added: usize,
     removed: usize,
     agents: Team,
+    cost: Option<Cost>,
+}
+
+/// What Claude Code says has been spent, estimated at API prices. ChatGPT doesn't report it.
+#[derive(Clone, Default, Debug, PartialEq, Serialize)]
+struct Cost {
+    usd: f64,
+    /// It has used a model whose price it doesn't know
+    unknown: bool,
+    /// More may have been spent: the figure doesn't cover the whole conversation
+    partial: bool,
+}
+
+/// That figure, as the plugin has it right now
+#[derive(Deserialize)]
+pub struct Meter {
+    usd: f64,
+    unknown: bool,
+    /// Since when it counts, and when the current process picked it up
+    since: i64,
+    read: i64,
+}
+
+/// And as Claude Code writes it in the transcript when the conversation closes. Next time it carries on from
+/// there.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bill {
+    #[serde(rename = "totalCostUSD")]
+    usd: f64,
+    #[serde(rename = "hasUnknownModelCost", default)]
+    unknown: bool,
+    #[serde(rename = "startTime")]
+    since: i64,
+    #[serde(default)]
+    model_usage: HashMap<String, Spent>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Spent {
+    #[serde(default)]
+    output_tokens: u64,
 }
 
 /// Lo que han hecho los subagentes, que escriben cada uno en su propio archivo
@@ -52,16 +95,17 @@ struct Team {
 }
 
 /// Las más largas llevan capturas dentro
-const MAX_LINE: u64 = if cfg!(test) { 16 * 1024 } else { 64 * 1024 * 1024 };
+pub const MAX_LINE: u64 = if cfg!(test) { 16 * 1024 } else { 64 * 1024 * 1024 };
 
 /// Una transcripción puede ocupar cientos de megas: cada vez se lee solo lo que se ha añadido
 #[derive(Default)]
 pub struct Scores(HashMap<PathBuf, Tally>);
 
 impl Scores {
-    pub fn of(&mut self, transcript: &Path) -> Score {
+    pub fn of(&mut self, transcript: &Path, meter: Option<Meter>) -> Score {
         let own = self.read(transcript);
         let mut score = own.score.clone();
+        score.cost = own.cost(meter);
         // Claude guarda a sus subagentes al lado; ChatGPT, como otra conversación cualquiera
         let sessions = transcript.ancestors().nth(4).unwrap_or(transcript);
         let hired = |tally: &Tally| tally.hired.iter().filter_map(|id| find(sessions, id)).collect::<Vec<_>>();
@@ -107,6 +151,13 @@ struct Tally {
     files: HashSet<String>,
     /// Los subagentes que ha lanzado, en ChatGPT
     hired: Vec<String>,
+    /// The last figure written, and the tokens there were at that point
+    bill: Option<(Bill, u64)>,
+    /// Something is missing between one figure and the next
+    lost: bool,
+    /// The first reply, and the first one after that figure
+    replied: i64,
+    loose: i64,
 }
 
 impl Tally {
@@ -126,10 +177,35 @@ impl Tally {
             }
             self.read += got;
             if whole && let Ok(row) = serde_json::from_slice::<Row>(&line) {
-                self.count(row);
+                match &*row.kind {
+                    "cost-state" => _ = serde_json::from_slice(&line).map(|bill| self.settle(bill)),
+                    _ => self.count(row),
+                }
             }
             line.clear();
         }
+    }
+
+    /// If the process closes abruptly it doesn't write its share, and the next one carries on from the earlier
+    /// figure. It shows because between the two it has written less than what there is here.
+    fn settle(&mut self, bill: Bill) {
+        let written = |bill: &Bill| bill.model_usage.values().map(|model| model.output_tokens).sum::<u64>();
+        if let Some((before, tokens)) = &self.bill {
+            let (counted, here) = (written(&bill).saturating_sub(written(before)), self.score.tokens.saturating_sub(*tokens));
+            self.lost |= counted < here - here / 100;
+        }
+        self.loose = 0;
+        self.bill = Some((bill, self.score.tokens));
+    }
+
+    /// The plugin's figure wins, since it is up to date, unless a higher one was written afterwards
+    fn cost(&self, meter: Option<Meter>) -> Option<Cost> {
+        let bill = self.bill.as_ref().map(|(bill, _)| bill);
+        let (usd, unknown, since, loose) = match (meter, bill) {
+            (Some(now), bill) if bill.is_none_or(|bill| now.usd >= bill.usd) => (now.usd, now.unknown, now.since, bill.is_some() && self.loose > 0 && self.loose < now.read),
+            (_, bill) => bill.map(|bill| (bill.usd, bill.unknown, bill.since, self.loose > 0))?,
+        };
+        (usd > 0.0).then_some(Cost { usd, unknown, partial: loose || self.lost || self.replied > 0 && self.replied < since })
     }
 
     fn count(&mut self, row: Row) {
@@ -162,6 +238,11 @@ impl Tally {
             let before = self.messages.insert(id.into_owned(), now).unwrap_or_default();
             score.tokens = score.tokens + now.0 - before.0;
             score.thinking = score.thinking + now.1 - before.1;
+            if now.0 > 0 {
+                for first in [&mut self.replied, &mut self.loose] {
+                    *first = if *first > 0 { *first } else { at };
+                }
+            }
         }
         for block in blocks {
             match &*block.kind {
@@ -407,7 +488,7 @@ mod tests {
         fs::write(base.join("s1/subagents/agent-1.jsonl"), [row("user", 621, json!({ "content": "Mira" }), json!({})), uses(622, "n1", "Read")].concat()).unwrap();
 
         let mut scores = Scores::default();
-        let score = scores.of(&path);
+        let score = scores.of(&path, None);
         let second = 1000;
         assert_eq!((score.to - score.from, score.turns, score.working, score.longest), (650 * second, 2, 50 * second, 30 * second));
         assert_eq!((score.tokens, score.thinking), (600, 60));
@@ -415,13 +496,50 @@ mod tests {
         assert_eq!((score.failed, score.streak, score.allowed, score.denied), (1, 2, 1, 1));
         assert_eq!((score.files, score.added, score.removed), (2, 4, 1));
         assert_eq!(score.agents, Team { count: 1, actions: 1, tokens: 100 });
-        assert_eq!(scores.of(&path), score);
+        assert_eq!(scores.of(&path, None), score);
 
         File::options().append(true).open(&path).unwrap().write_all((rest.to_owned() + &result(670, false, json!({}))).as_bytes()).unwrap();
-        let score = scores.of(&path);
+        let score = scores.of(&path, None);
         assert_eq!((score.tools["Read"], score.tokens, score.longest), (1, 700, 50 * second));
-        assert_eq!(scores.of(&base.join("no-existe.jsonl")), Score::default());
+        assert_eq!(scores.of(&base.join("no-existe.jsonl"), None), Score::default());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn reports_what_was_spent_and_whether_some_may_be_missing() {
+        let path = std::env::temp_dir().join(format!("steerbar-coste-{}.jsonl", std::process::id()));
+        let start = millis("2026-12-23T10:00:00.000Z").unwrap();
+        let second = |n: i64| start + n * 1000;
+        let says = |n: u32| says(n, &format!("m{n}"), 100, json!({ "type": "text", "text": "Voy" }));
+        // Subagents spend too: it may count more than what is written here
+        let bill = |usd: f64, since: i64, tokens: u32| json!({ "type": "cost-state", "sessionId": "s1", "totalCostUSD": usd, "hasUnknownModelCost": false, "startTime": second(since), "modelUsage": { "x": { "outputTokens": tokens, "costUSD": usd } } }).to_string() + "\n";
+        let meter = |usd: f64, since: i64, read: i64| Some(Meter { usd, unknown: false, since: second(since), read: second(read) });
+        let cost = |rows: &[String], meter: Option<Meter>| {
+            fs::write(&path, rows.concat()).unwrap();
+            Scores::default().of(&path, meter).cost.map(|cost| (cost.usd, cost.partial))
+        };
+        let (whole, part) = (|usd| Some((usd, false)), |usd| Some((usd, true)));
+
+        assert_eq!(cost(&[says(5)], None), None, "without data nothing is shown");
+        assert_eq!(cost(&[says(5)], meter(0.0, 0, 0)), None);
+        assert_eq!(cost(&[says(5)], meter(0.5, 0, 0)), whole(0.5));
+        assert_eq!(cost(&[says(5)], meter(0.5, 9, 9)), part(0.5), "the previous process closed without writing anything");
+        // Without the plugin, the written one is used
+        let first = [says(5), bill(1.0, 0, 130)];
+        assert_eq!(cost(&first, None), whole(1.0));
+        let more = [&first[..], &[says(20)]].concat();
+        assert_eq!(cost(&more, None), part(1.0), "it carried on afterwards");
+        // With it, the current one, unless a process in between was lost
+        assert_eq!(cost(&more, meter(1.5, 0, 15)), whole(1.5));
+        assert_eq!(cost(&more, meter(1.0, 0, 30)), part(1.0));
+        assert_eq!(cost(&[&more[..], &[bill(1.6, 0, 230)]].concat(), meter(1.5, 0, 15)), whole(1.6), "on closing, the last one");
+        // And if it was lost, that isn't forgotten when it is written again
+        assert_eq!(cost(&[&more[..], &[says(40), bill(1.5, 0, 230)]].concat(), None), part(1.5));
+        assert_eq!(cost(&[&more[..], &[says(40), bill(1.5, 0, 230)]].concat(), meter(1.7, 0, 50)), part(1.7));
+
+        fs::write(&path, says(5) + &bill(1.0, 0, 130).replace("\"hasUnknownModelCost\":false", "\"hasUnknownModelCost\":true")).unwrap();
+        assert_eq!(Scores::default().of(&path, None).cost, Some(Cost { usd: 1.0, unknown: true, partial: false }));
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -431,13 +549,13 @@ mod tests {
         let long = row("user", 1, json!({ "content": "x".repeat(MAX_LINE as usize * 3) }), json!({}));
         fs::write(&path, [say(0), long, say(2)].concat()).unwrap();
         let mut scores = Scores::default();
-        assert_eq!(scores.of(&path).turns, 2);
+        assert_eq!(scores.of(&path, None).turns, 2);
         // La última, a medio escribir, se cuenta cuando esté entera
         let (last, mut file) = (say(3), fs::File::options().append(true).open(&path).unwrap());
         file.write_all(&last.as_bytes()[..20]).unwrap();
-        assert_eq!(scores.of(&path).turns, 2);
+        assert_eq!(scores.of(&path, None).turns, 2);
         file.write_all(&last.as_bytes()[20..]).unwrap();
-        assert_eq!(scores.of(&path).turns, 3);
+        assert_eq!(scores.of(&path, None).turns, 3);
         fs::remove_file(path).unwrap();
     }
 
@@ -471,12 +589,12 @@ mod tests {
         // El subagente nace con una copia de la conversación
         fs::write(day.join("rollout-2026-12-23T10-00-21-c2.jsonl"), [main[7].clone(), command(23, "completed"), tokens(24, 70)].concat()).unwrap();
 
-        let score = Scores::default().of(&day.join("rollout-2026-12-23T10-00-00-c1.jsonl"));
+        let score = Scores::default().of(&day.join("rollout-2026-12-23T10-00-00-c1.jsonl"), None);
         assert_eq!((score.turns, score.working, score.longest, score.to - score.from), (1, 27_000, 20_000, 607_000));
         assert_eq!((score.tokens, score.thinking, score.failed, score.denied, score.streak), (200, 20, 1, 1, 2));
         assert_eq!(score.tools, BTreeMap::from([("Agent".into(), 1), ("Bash".into(), 3), ("Edit".into(), 1)]));
         assert_eq!((score.files, score.added, score.removed), (2, 4, 1));
-        assert_eq!(score.agents, Team { count: 1, actions: 2, tokens: 70 });
+        assert_eq!((score.agents, score.cost), (Team { count: 1, actions: 2, tokens: 70 }, None));
         fs::remove_dir_all(sessions).unwrap();
     }
 }

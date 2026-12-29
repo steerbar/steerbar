@@ -348,7 +348,7 @@ mod windows {
                 let scale = desktop.scale();
                 let x = screen.left + 100.0 + f64::from(count % 250);
                 let target = desktop.screen(Some((x, screen.top + 10.0))).unwrap();
-                desktop.put(Area { left: x, right: x + 564.0 * scale, ..target });
+                desktop.put(Area { left: x, right: x + crate::WIDTH * scale, ..target });
                 assert_eq!(desktop.frame().unwrap().left, x);
                 assert!(!desktop.visible());
                 count += 1;

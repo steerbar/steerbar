@@ -24,7 +24,6 @@ $('chat').addEventListener('submit', e => {
   if (shell) input.blur()
   if (!text) return
   const n = st.notices.find(x => needsReply(x) && x.id === st.draftFor), target = st.draftSession || shown(app)?.id
-  replying = false
   input.value = st.draft = ''
   Object.assign(st, { draftFor: '', draftSession: '' })
   if (!n && here() === NEW) { begin(app, text, from); Move.launch($('chat').querySelector('svg')) }
@@ -34,28 +33,33 @@ $('chat').addEventListener('submit', e => {
   refresh()
 })
 
-$('quick').onclick = quickCreate
 $('approvals').onclick = () => { if (separateRequests().length) openPanel('approvals') }
 $('face').oncontextmenu = e => {
   if (e.shiftKey) return
   e.preventDefault()
-  markActivity()
   kept = opened = true
-  openPanel('options')
+  toggleSettings()
 }
+const toggleSettings = () => panel === 'settings' ? openPanel('') : openSettings()
+$('settings').onclick = toggleSettings
+/* Two clicks in a row on the face are a single gesture. The first one has already done its job, and the second
+   lands where the face was, which may now be a tab, an edge of the card or nothing. */
+const TWICE = 500            // how long Windows waits for the second click by default
+let onFace = false
+for (const type of ['click', 'dblclick']) document.addEventListener(type, e => {
+  if (onFace && e.detail > 1) { e.stopPropagation(); e.preventDefault() }
+  else onFace = false
+}, true)
+/* One click opens and the next one collapses. It opens with the agent waiting for you or, if there is none, the
+   last one you used; to go to another one, hovering brings them all out. */
 $('face').onclick = () => {
-  if (resting) { markActivity(); kept = opened = true; return refresh() }
-  if (!kept && devices && connected().length <= 1) {
-    kept = opened = true
-    if (connected().length) visit(connected()[0])
-    else openPanel(preferences.welcomed ? 'add' : 'setup')
-    return
-  }
-  // La cara es el interruptor del icono: si la barra está abierta, se recoge a la cara;
-  // si no, se abre. Antes solo se recogía cuando `kept` estaba activo, así que sin
-  // proveedor clicar la cara nunca minimizaba.
-  if (kept || opened) { minimizeIcon(); return }
-  opened = true; refresh()
+  onFace = true
+  if (kept) { footprint(TWICE); minimizeIcon(); return }
+  kept = opened = true
+  const a = lastUsed()
+  if (a !== undefined) visit(a)
+  else if (preferences.welcomed) openSettings('agents')
+  else startSetup()
 }
 async function showAgent(a, s = shown(a)) {
   if (!shell || !APPS[a].own) return
@@ -87,14 +91,20 @@ function wire(a) {
     e.preventDefault()
     clearTimeout(appClick)
     kept = opened = true
-    if (a !== app) visit(a)
-    openPanel('filters')
+    openSettings('agents')
   }
 }
 APPS.forEach((_, a) => wire(a))
-$('add').onclick = () => openPanel('add')
+/* With no conversations and a single agent there is nothing to choose from: it starts right away */
+$('add').onclick = () => {
+  const all = makers(), some = ofApp(app).length
+  if (all.length === 1 && !some) fresh(all[0])
+  else if (all.length || some) openPanel('sessions')
+  else openSettings('agents')
+}
 $('others').onclick = $('project').onclick = () => openPanel('sessions')
 $('agents').onclick = () => openPanel('agents')
+$('team').querySelector('button').onclick = () => { if (ready()) openPanel('agents') }
 $('usage').onclick = () => openPanel('usage')
 $('shots').onclick = () => openPanel('shots')
 let crop = null, cropId = 0, cropProvider = null
@@ -132,7 +142,7 @@ panels.cropped = {
 function previewCrop(detail) {
   const provider = cropProvider
   cropProvider = null
-  if (detail.cancelled || result || state.some(st => st.notices.some(needsReply))) return
+  if (detail.cancelled || state.some(st => st.notices.some(needsReply))) return
   crop = { ...detail, provider }
   cropId++
   if (panel !== 'cropped') openPanel('cropped')
@@ -150,9 +160,8 @@ $('shots').oncontextmenu = async e => {
 $('final').onclick = () => openPanel('final')
 /* La X del panel solo cierra el panel: «ver entera» y dictado no minimizan.
    La que minimiza a la cara es la X de la barra vertical (`#hide`), abajo. */
-function minimizeIcon() { contextMenu(false); leaveResult(); input.blur(); opened = false; kept = false; panel = ''; refresh() }
+function minimizeIcon() { contextMenu(false); dropResults(); input.blur(); opened = false; kept = false; panel = ''; refresh() }
 $('close').onclick = () => openPanel('')
-$('dictate').onclick = () => { input.focus(); if (shell) window_('dictate'); else openPanel('dictate') }
 $('hide').onclick = e => { e.stopPropagation(); minimizeIcon() }
 document.addEventListener('click', () => { if (stage.hidden) { stage.hidden = false; refresh() } })
 /* Pulsar un botón no te saca del cuadro de texto */
@@ -166,19 +175,14 @@ function releaseTypingFocus() {
   }, 0)
 }
 input.addEventListener('pointerdown', () => window_('focus'))
-input.addEventListener('blur', () => {
-  releaseTypingFocus()
-  if (replying) { replying = false; queueMicrotask(refresh) }
-})
+input.addEventListener('blur', releaseTypingFocus)
 input.addEventListener('keydown', e => {
   if (e.key === 'Escape') input.blur()
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('chat').requestSubmit() }
 })
 stage.addEventListener('keydown', e => { if (e.key === 'Escape' && panel && e.target !== input) openPanel('') })
 
-stage.addEventListener('keydown', () => { lastActivity = Date.now() })
-stage.addEventListener('pointerdown', () => { lastActivity = Date.now() })
-setInterval(() => { updateRest(); explainUnlinked(app, shown(app)) }, 10000)
+setInterval(() => explainUnlinked(app, shown(app)), 10000)
 setInterval(() => { if (shell && !document.hidden) detectApps() }, 60000)
 /* Cuando ya están todos los archivos: la primera foto del núcleo los necesita */
 addEventListener('DOMContentLoaded', () => {

@@ -23,7 +23,7 @@
 
 Download the installer and open it. Windows will warn you that it doesn’t recognize the app, because code signing costs money and Steerbar doesn’t have it yet: click **More info** and then **Run anyway**.
 
-It speaks English and Spanish, and follows your Windows language. You can switch in **Getting started**, or by right-clicking the face and going to **Options → Language**. To add a language, follow the [translation guide](app/idiomas/README.md).
+It speaks English and Spanish, and follows your Windows language. You can switch in **Getting started**, or by right-clicking the face and going to **Settings › General**. To add a language, follow the [translation guide](app/idiomas/README.md).
 
 The full guide, with the known limits and how to uninstall it, is in [GUIDE.md](GUIDE.md).
 

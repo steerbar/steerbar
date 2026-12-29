@@ -160,11 +160,9 @@ impl Story {
         (self.turn.as_ref().map_or("", |t| &t.id), &self.text, self.text[..self.from].encode_utf16().count())
     }
 
-    /// Se acaba de leer lo que ya había. Las capturas de turnos anteriores no son una novedad.
+    /// What was already there has just been read. Screenshots are kept: the card can tell from the time that
+    /// they aren't new.
     pub fn catch_up(&mut self) {
-        let since = if self.busy() { self.since() } else { i64::MAX };
-        self.images.retain(|i| i["at"].as_i64() >= Some(since));
-        self.pictures.retain(|p| self.images.iter().any(|i| i["id"] == *p.id));
         self.heard.clear();
     }
 
@@ -315,7 +313,7 @@ impl Story {
                 path
             } else {
                 [&spawn["agent_nickname"], &p["agent_nickname"], &source["other"]].into_iter()
-                    .filter_map(Value::as_str).find(|s| !s.is_empty()).unwrap_or("Subagente").to_owned()
+                    .filter_map(Value::as_str).find(|s| !s.is_empty()).unwrap_or_default().to_owned()
             };
             self.origin = Some(Origin { parent: parent.to_owned(), name, role: text(&spawn["agent_role"]).to_owned(), review });
         }
@@ -892,6 +890,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unnamed_child_reports_an_empty_name() {
+        // The card provides the word, in each person's language
+        let mut s = Story::default();
+        s.take(&row(0, "session_meta", json!({"id":"h", "source":{"subagent":{"thread_spawn":{"parent_thread_id":"c1"}}}})));
+        s.take(&event(1, "task_started", json!({"turn_id":"t"})));
+        assert_eq!(s.as_agent("c1").unwrap()["name"], "");
+    }
+
+    #[test]
     fn suma_a_sus_subagentes_y_guarda_las_capturas() {
         let mut helper = Story::default();
         helper.take(&row(1, "session_meta", json!({ "id": "c2", "source": { "subagent": { "thread_spawn": { "parent_thread_id": "c1", "agent_path": "/root/mirar_readme", "agent_role": "explorer" } } } })));
@@ -914,11 +921,10 @@ mod tests {
         assert_eq!(state["images"], json!([{ "id": "c1-k1-0", "tool": VIEW, "at": START + 3000 }]));
         assert_eq!((one.pictures.len(), &one.pictures[0].bytes[..], &*one.pictures[0].mime), (1, &b"hola"[..], "image/png"));
 
-        one.catch_up();
-        assert_eq!(one.pictures.len(), 1, "la del turno en marcha sí es una novedad");
+        // When Steerbar opens and the turn is already over, they are still there
         one.take(&event(5, "task_complete", json!({})));
         one.catch_up();
-        assert_eq!((one.pictures.len(), one.images.len()), (0, 0));
+        assert_eq!((one.pictures.len(), one.images.len()), (1, 1));
     }
 
     #[test]

@@ -89,9 +89,8 @@ function requestsPanel() {
   return entries
 }
 
-/* Lo que se puede hacer desde ＋, después de empezar una conversación. Cada archivo añade lo suyo:
-   `data` dice de qué depende y `draw`, sus líneas */
-const offers = []
+/* Start one with an agent */
+const makers = () => connected().filter(a => may(a, 'new'))
 function newEntry(a) {
   const { id, name } = APPS[a]
   const [title, note] = {
@@ -99,6 +98,32 @@ function newEntry(a) {
     chatgpt: [tr('new.chat'), tr('new.instant')],
   }[id] ?? [tr('new.other', { name }), tr('new.first')]
   return entry(id === 'chatgpt' ? icon('bolt') : iconOf(a), title, null, note, () => fresh(a))
+}
+
+/* A conversation to choose: its tab opens next to the one you are looking at */
+const talkEntry = (s, on) => entry(mark(markOf(s)), called(s), on && icon('check'), [s.online && isShut(s) ? tr('tabs.shut') : statusOf(s)[0], s.auto && tr('session.automatic'), !scratch(s) && called(s) !== s.project && s.project].filter(Boolean).join(' · '), () => go(app, keyOf(s)))
+const talkData = s => [s.id, called(s), s.project, s.auto, markOf(s), statusOf(s), isShut(s)]
+/* One per possible tab: open ones before closed ones, yours before a program's, and the latest first */
+const talksOf = a => {
+  const rank = s => s.online * 2 + !s.auto
+  return [...new Set(ofApp(a).map(keyOf))].map(key => chosen(a, key)).sort((x, y) => rank(y) - rank(x) || (y.turn?.at ?? 0) - (x.turn?.at ?? 0))
+}
+
+/* The ones without a visible tab. A few are shown and the rest are in the list. `after` is the title of
+   whatever comes next. They are updated without redrawing the panel, because you may be typing a name in it. */
+const FEW = 3
+let loose = null
+function looseTalks(title, after) {
+  loose = { box: el('div'), title, after }
+  drawn.loose = ''
+  drawLoose()
+  return loose.box
+}
+function drawLoose() {
+  const { box, title, after } = loose
+  const all = talksOf(app).filter(s => !strip.has(app + keyOf(s))), list = all.length > FEW + 1 ? all.slice(0, FEW) : all
+  once('loose', [all.length, list.map(talkData)], () => box.replaceChildren(...(!all.length ? [] : [el('h3', '', title), ...list.map(s => talkEntry(s)),
+    ...(all.length > list.length ? [entry(null, tr('empty.view'), null, tr('tabs.others', { count: all.length - list.length }), () => openPanel('sessions'))] : []), el('h3', '', after)])))
 }
 
 /* Cada panel: `title`, `data` (si no cambia, no se redibuja), `draw` y, si hace falta pedir algo al
@@ -113,19 +138,21 @@ const panels = {
     },
     draw: requestsPanel,
   },
-  options: { title: () => tr('options.title'), open: () => syncOptions(), data: () => [desktopOptions, preferences.width, preferences.idle, settingError, skinName()], draw: optionsPanel },
-  personal: { title: () => tr('session.title'), data: () => [editingSession, sessions.has(editingSession)], draw: localPanel },
-  filters: { title: () => tr('tabs.provider', { app: APPS[app].name }), data: () => [viewOf(app), ofApp(app).map(s => s.project)], draw: filtersPanel },
+  personal: { title: () => tr('tabs.this'), data: () => [editingSession, sessions.has(editingSession)], draw: localPanel },
+  // The only list of conversations: opened by ＋, the card's title, the arrow and “View conversations”
   sessions: {
     title: () => tr('session.list'),
-    data: () => [here(), state[app].pinned, ofApp(app).map(s => [s.id, called(s), s.project, s.auto, markOf(s), statusOf(s)])],
+    data: () => [here(), automatic(app), ofApp(app).map(talkData), makers().map(a => APPS[a].name), onlyTerminal()],
     draw() {
-      const now = state[app].pinned && here(), list = ofApp(app).sort((x, y) => y.online - x.online || (y.turn?.at ?? 0) - (x.turn?.at ?? 0))
+      const now = here(), all = talksOf(app), auto = automatic(app)
+      const part = (title, rows) => rows.length ? [el('h3', '', tr(title)), ...rows] : []
+      const talks = online => all.filter(s => s.online === online).map(s => talkEntry(s, now === keyOf(s)))
       return [
-        ...viewTools(),
-        entry(null, tr('session.auto'), !now && icon('check'), tr('session.autoHint'), () => go(app, '')),
-        ...list.map(s => entry(mark(markOf(s)), called(s), now === keyOf(s) && icon('check'), [statusOf(s)[0], s.auto && tr('session.automatic'), !scratch(s) && called(s) !== s.project && s.project].filter(Boolean).join(' · '), () => go(app, keyOf(s)))),
-        el('div', 'muted', tr('session.rightClick')),
+        ...(all.length ? [option('auto', tr('session.auto'), tr('session.autoHint'), auto, () => setAutomatic(!auto))] : []),
+        ...part('session.open', talks(true)),
+        ...part('session.start', makers().map(newEntry)),
+        ...part('session.ended', talks(false)),
+        ...(all.length ? [el('div', 'muted', (shell && APPS[app].own ? tr('session.doubleClick') + ' ' : '') + tr('session.rightClick'))] : []),
       ]
     },
   },
@@ -140,7 +167,7 @@ const panels = {
       const entries = list.filter(x => !x.review).sort((x, y) => !!x.end - !!y.end || y.at - x.at).map(x => {
         const time = el('span', 'muted', clock((x.end || Date.now()) - x.at))
         if (!x.end) time.dataset.since = x.at
-        return entry(copy('t-row').firstElementChild, x.name, time, x.end ? ended[x.status] ?? tr('status.done') : x.tool ? doing(x.tool.name, x.tool.input) : tr('status.working'), null, !x.end ? 'now' : x.status === 'failed' ? 'bad' : 'done')
+        return entry(copy('t-row').firstElementChild, x.name || tr('requests.agent'), time, x.end ? ended[x.status] ?? tr('status.done') : x.tool ? doing(x.tool.name, x.tool.input) : tr('status.working'), null, !x.end ? 'now' : x.status === 'failed' ? 'bad' : 'done')
       })
       if (reviews.length) {
         const active = reviews.filter(x => !x.end).length
@@ -173,7 +200,8 @@ const panels = {
         const img = el('img')
         img.alt = img.title = tr('shots.at', { time: new Date(i.at).toLocaleTimeString(locale) })
         img.onclick = () => { for (const x of grid.children) x.classList.toggle('big', x === img && !img.classList.contains('big')) }
-        urlOf(i.id).then(url => { img.src = url })
+        // If it's no longer anywhere, it doesn't leave a broken gap
+        urlOf(i.id).then(url => { if (url) img.src = url; else { img.remove(); if (!grid.childElementCount) grid.replaceWith(el('div', 'muted', tr('shots.empty'))) } })
         grid.append(img)
       }
       return [grid]
@@ -191,40 +219,42 @@ const panels = {
     follow: () => shown(app)?.status !== 'idle',      // en vivo sigue el final; una respuesta acabada se abre por el principio
   },
   result: {
-    title: () => tr('answer.ready', { name: APPS[appOfId(result.session)].name }),
+    title: () => {
+      const { name } = APPS[appOfId(result.session)]
+      return result.refused ? tr('answer.refused', { app: name }) : tr(result.bad ? 'answer.failed' : 'answer.ready', { name })
+    },
     data: () => {
       const s = sessions.get(result.session)
-      return [result.queue, s.name, s.online, resultText(s)]
+      return [result.queue, called(s), s.terminal, resultText(s) || silence(s), resultAway(), lastWork(s), results().length]
     },
     draw() {
-      const s = sessions.get(result.session), text = resultText(s)
-      const title = el('div', 'result-title', called(s))
-      const body = el('div', 'words')
+      const s = sessions.get(result.session), text = resultText(s), name = called(s)
+      const away = resultAway(), title = away ? button('', 'result-title', visitResult) : el('div', 'result-title')
+      title.append(el('span', '', name), ...(away ? [icon('down')] : []))
+      title.title = away ? tr('answer.visit', { name }) : name
+      const top = el('div', 'result-top'), waiting = results().length - 1, did = lastWork(s)
+      top.append(title)
+      if (waiting) {
+        const next = button(tr('answer.more', { count: waiting }), 'link', nextResult)
+        next.title = tr('answer.next')
+        top.append(next)
+      }
+      const n = result, body = el('div', 'words'), more = button(tr('answer.full'), 'link', () => { if (away) visitResult(); openPanel('final') })
       if (text) body.append(rich(text))
-      else body.textContent = tr('answer.complete')
+      else body.textContent = silence(s)
+      body.setAttribute('role', 'region')
+      body.ariaLabel = tr('nav.answer')
+      // If it is redrawn, or a permission comes in front for a moment, it carries on where you were
+      body.onscroll = () => { n.read = body.scrollTop }
+      queueMicrotask(() => { body.scrollTop = n.read ?? 0 })
+      more.hidden = true
+      fits.disconnect()
+      fits.observe(body)
       const actions = el('div', 'result-actions')
-      const copyText = button(tr('answer.copy'), 'link', async () => {
-        try {
-          await navigator.clipboard.writeText(text)
-          copyText.textContent = tr('answer.copied')
-        } catch {
-          getSelection().selectAllChildren(body)
-          copyText.textContent = 'Ctrl + C'
-        }
-      })
-      if (text) actions.append(copyText)
-      if (shell && APPS[appOf(s)].own) actions.append(button(tr(s.terminal ? 'answer.terminal' : 'answer.open'), 'link', () => showAgent(appOf(s), s)))
-      if (s.online && may(appOf(s), 'write')) actions.append(button(tr('answer.reply'), 'link', () => {
-        if (result?.session !== s.id || s.turn?.id !== result.turn || state.some(st => st.notices.some(needsReply))) return
-        // Al contestar, la siguiente respuesta espera a que acabes de escribir.
-        replying = kept = opened = true
-        go(appOf(s), keyOf(s))
-        requestAnimationFrame(() => {
-          if (!input.disabled && shown(app) === s) { window_('focus'); input.focus() }
-          if (document.activeElement !== input) { replying = false; refresh() }
-        })
-      }))
-      return [title, body, actions]
+      actions.append(button(tr('common.close'), 'link quiet', () => openPanel('')))
+      if (shell && APPS[appOf(s)].own) actions.append(button(tr(s.terminal ? 'answer.terminal' : 'answer.open'), 'link main', () => showAgent(appOf(s), s)))
+      if (text) actions.append(copier(text, body))
+      return [top, ...(did.length ? [workList(did)] : []), body, more, actions]
     },
   },
   step: {
@@ -235,30 +265,74 @@ const panels = {
       return [commandBox({ tool: picked.name, input: picked.input ?? {} })]
     },
   },
-  add: {
-    title: () => tr('common.add'),
-    data: () => [APPS.map((one, a) => [one.name, one.can, ofApp(a).some(s => s.online)]), connected(), plugin, gpt, pluginError, offers.map(offer => offer.data())],
-    draw() {
-      const [claude, chat] = APPS.map((_, a) => ofApp(a).some(s => s.online)), ok = plugin === 'ok'
-      return [
-        ...connected().filter(a => may(a, 'new')).map(newEntry),
-        ...offers.flatMap(offer => offer.draw()),
-        item(tr('options.title'), tr('options.hint'), false, () => openPanel('options')),
-        el('h3', '', tr('connection.title')),
-        entry(mark(ok && claude ? 'done' : ''), 'Claude', null, !ok ? (plugin === 'old' ? tr('empty.update') : tr('setup.off')) : claude ? tr('connection.claude') : tr(onlyTerminal() ? 'connection.terminal' : 'connection.code')),
-        button(ok ? tr('connection.disconnect') : plugin === 'old' ? tr('setup.update') : tr('setup.connect'), ok ? 'wide quiet' : 'wide', () => connect(!ok)),
-        entry(mark(chat ? 'done' : ''), 'ChatGPT', null, chat ? tr('connection.chat') : gpt.hooks === 'none' ? tr('setup.notFound') : tr('connection.start')),
-        ...(gpt.hooks === 'none' ? [] : chatgptChoices()),
-        ...(pluginError ? [el('p', 'hint error', pluginError)] : []),
-      ]
-    },
-  },
-  // Para la página suelta: en la app, voz.js pone el suyo
-  dictate: {
-    title: () => tr('voice.title'),
-    data: () => 0,
-    draw: () => [el('div', '', tr('voice.windows'))],
-  },
+}
+
+/* The last things it did, next to its result. If there is no plan, that conversation's card already shows them */
+function lastWork(s) {
+  if (!resultAway() && !s.tasks.length) return []
+  const TOOL = toolStates()
+  return workOf(s).slice(-3).map(t => toolRow(t, TOOL)).map(r => (r.state === 'now' ? { ...r, state: 'todo' } : r))      // the turn is already over: nothing spins
+}
+function workList(rows) {
+  const ul = el('ul', 'did')
+  ul.ariaLabel = tr('answer.did')
+  for (const r of rows) {
+    const li = copy('t-row')
+    li.removeAttribute('data-m')      // it doesn't move with the card's rows
+    Move.mark(li, r)
+    ul.append(li)
+  }
+  return ul
+}
+
+/* “View full reply” only shows if there really is more text than fits, and then it also scrolls with the arrow keys.
+   What it did makes room: the text keeps at least about four lines while there is any row left to remove. */
+const fits = new ResizeObserver(([{ target: body }]) => {
+  const more = body.nextElementSibling, rows = [...scroll.querySelectorAll('.did li')], at = body.scrollTop
+  if (!more) return      // it's no longer there
+  const cut = () => body.scrollHeight > body.clientHeight + 1
+  const squeeze = () => { for (const li of rows) if (cut() && body.clientHeight < 88) li.hidden = true }
+  more.hidden = true
+  for (const li of rows) li.hidden = false
+  squeeze()
+  more.hidden = !cut()
+  squeeze()
+  if (!cut()) more.hidden = true
+  body.tabIndex = more.hidden ? -1 : 0
+  body.scrollTop = at
+})
+
+/* The window doesn't take focus when a button is clicked, and without it the modern clipboard refuses. The old
+   one doesn't. */
+async function copyOut(text) {
+  try { return await navigator.clipboard.writeText(text), true } catch { /* the other one is left */ }
+  const put = e => { e.preventDefault(); e.clipboardData.setData('text/plain', text) }
+  document.addEventListener('copy', put)
+  const done = document.execCommand('copy')
+  document.removeEventListener('copy', put)
+  return done
+}
+
+/* An icon that copies `text` and says so in place. If it can't, it leaves `body` selected to be copied by hand. */
+function copier(text, body) {
+  const b = button('', 'link copy', async () => {
+    if (!await copyOut(text)) {
+      getSelection().selectAllChildren(body)
+      b.textContent = 'Ctrl + C'
+      return
+    }
+    say('check', 'answer.copied')
+    clearTimeout(back)
+    back = setTimeout(say, 2000, 'copy', 'answer.copy')
+  })
+  let back = 0
+  const say = (look, words) => {
+    b.replaceChildren(icon(look))
+    b.classList.toggle('copied', look === 'check')
+    b.title = b.ariaLabel = tr(words)
+  }
+  say('copy', 'answer.copy')
+  return b
 }
 
 /* Las capturas se piden una vez y se sueltan cuando el núcleo ya no las guarda */
@@ -272,22 +346,6 @@ function forget(id) {
   pictures.delete(id)
 }
 
-/* Lo que se puede elegir de ChatGPT. Ver sus conversaciones no depende de nada de esto. */
-function chatgptChoices() {
-  const { hooks, plan } = gpt, asks = hooks === 'ok' || hooks === 'review'
-  const permits = {
-    ok: tr('connection.both'),
-    review: tr('connection.hooks'),
-    old: tr('connection.old'),
-  }[hooks] ?? tr('connection.default')
-  return [
-    el('div', 'muted', permits),
-    button(!asks ? tr('connection.allow') : hooks === 'ok' ? tr('connection.chatOnly') : tr('connection.remove'), asks ? 'wide quiet' : 'wide', () => connect(!asks, 'chatgpt')),
-    el('div', 'muted', plan ? tr('connection.planOn') : tr('connection.planOff')),
-    button(plan ? tr('connection.disablePlan') : tr('connection.enablePlan'), 'wide quiet', () => connect(!plan, 'chatgpt-plan')),
-  ]
-}
-
 async function connect(install, to = 'claude') {
   const r = await api('/ui/plugin', { install, app: to, waiting: tr('connection.waiting') })
   if (r.ok) ({ plugin, chatgpt: gpt } = r)
@@ -297,9 +355,10 @@ async function connect(install, to = 'claude') {
 
 /* Abrir el mismo panel otra vez lo cierra */
 function openPanel(name) {
+  if (!name && result && performance.now() - resultAt < CLICK_GUARD) return      // the second press doesn't close the next one
   contextMenu(false)
   if (panel === 'cropped' && name !== 'cropped') crop = null
-  leaveResult()
+  leaveResult(!!name && (name !== 'final' || shown(app)?.id !== result?.session))      // if you are looking at something else, it comes back later
   panel = panel === name ? '' : name
   if (panel) scroll.replaceChildren()
   panels[panel]?.open?.()
@@ -314,16 +373,21 @@ function renderPanel() {
   const owner = panel === 'approvals' ? state.findIndex(st => st.notices.includes(selectedRequest())) : -1
   if (panel) dress(detail, panel === 'result' ? appOfId(result.session) : owner >= 0 ? owner : app)
   Move.toggle(detail, !!panel, stage.classList.contains('arriba'))
-  for (const name of ['agents', 'usage', 'shots', 'final']) $(name).classList.toggle('on', panel === name)
+  for (const name of ['agents', 'usage', 'shots', 'final', 'settings']) $(name).classList.toggle('on', panel === name)
+  drawSections()
   if (!panel) return
   const p = panels[panel]
   $('heading').textContent = p.title()
   once('panel', [app, panel, preferences.language, p.data()], () => {
     const bottom = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 20, was = scroll.scrollTop
+    const held = scroll.contains(document.activeElement) && document.activeElement.dataset.key
     scroll.replaceChildren(...p.draw())
     scroll.scrollTop = p.follow?.() && bottom ? scroll.scrollHeight : was
+    // With the keyboard, what you just pressed stays selected
+    if (held) scroll.querySelector(`[data-key="${held}"]`)?.focus({ preventScroll: true })
   })
   if (panel === 'usage') board?.update(shown(app), limits(app))
+  if (loose?.box.isConnected) drawLoose()
 }
 
 /* El ritmo se mide siempre; el panel, solo cuando se ve */

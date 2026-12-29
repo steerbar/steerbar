@@ -83,10 +83,14 @@ function cross(change) {
   })
 }
 
+/* Where the screen ends on each side, in page pixels: the window may go past it */
+let screenEdges = [0, Infinity]
+
 /* Conservar el lado en el centro de la pantalla. Solo cambiarlo si el
    borde cortaría la barra y al otro lado sí hay espacio. */
 function sides(r) {
   if (r.right == null || travel) return
+  screenEdges = [r.left ?? 0, r.right]
   const inset = (innerWidth - preferences.width) / 2
   const gap = r.right - inset - preferences.width
   const room = r.left == null ? Infinity : inset - r.left
@@ -94,11 +98,26 @@ function sides(r) {
   if (left ? room < BESIDE && gap >= BESIDE : gap < BESIDE && room >= BESIDE) {
     cross(() => stage.classList.toggle('izquierda', !left))
   }
-  // Recogida, la cara también alcanza el borde derecho. Al abrirse tiene espacio
-  // para crecer hacia dentro sin desplazar la ventana nativa al otro monitor.
-  const pin = clamp(preferences.width - 56 - (gap - DOCK), 0, preferences.width - 56) + 'px'
-  if (stage.style.getPropertyValue('--pin') !== pin) stage.style.setProperty('--pin', pin)
+  lean(r.pin)
 }
+
+/* When collapsed, the face reaches the right edge too: the window stays where the whole card fits and the face
+   does the last stretch inside it. The window says how far it moves away, also while dragging, so that it is
+   already in place when released. */
+let leaning = 0
+const slack = () => stage.classList.contains('closed') && !stage.classList.contains('presenting') ? preferences.width - stage.offsetWidth : 0
+function lean(pin) {
+  if (!Number.isFinite(pin)) return
+  if (travel) { travel.pin = pin; return moveTravel(travel.y) }
+  if (leaning === pin) return
+  leaning = pin
+  stage.style.setProperty('--pin', pin + 'px')
+  shape()
+}
+document.addEventListener('slide', e => {
+  stage.classList.toggle('hop', !!e.detail.hop)
+  lean(e.detail.pin)
+})
 
 async function locate(action = 'where', more) {
   const r = await api('/ui/shell', { action, ...more })
@@ -136,7 +155,7 @@ function beginTravel() {
   contextMenu(false)
   const top = stage.classList.contains('closed') ? stage.getBoundingClientRect().top : $('tabs').getBoundingClientRect().top
   stage.classList.add('travelling')
-  travel = { start: top, y: top }
+  travel = { start: top, y: top, pin: leaning }
   measureTravel()
 }
 
@@ -146,12 +165,14 @@ function measureTravel() {
   travel.origin = stage.offsetTop + (closed ? 0 : tabs.offsetTop)
   travel.height = closed ? stage.offsetHeight : core.offsetTop + core.offsetHeight - tabs.offsetTop
   travel.bottom = Math.max(DOCK, innerHeight - travel.height - DOCK)
+  travel.slack = slack()
   moveTravel(travel.y)
 }
 
 function moveTravel(top) {
   travel.y = clamp(top, DOCK, travel.bottom)
-  stage.style.transform = 'translate3d(0,' + (travel.y - travel.origin) + 'px,0)'
+  const x = Math.min(travel.pin, travel.slack) - Math.min(leaning, travel.slack)
+  stage.style.transform = 'translate3d(' + x + 'px,' + (travel.y - travel.origin) + 'px,0)'
 }
 
 const docking = new Set()
@@ -174,9 +195,10 @@ function unfoldBars() {
 }
 
 function finishTravel(bounds) {
-  const { y, height } = travel, id = trip
+  const { y, height, pin } = travel, id = trip
   const up = chatAbove(y, innerHeight - height - y, chatSpace())
   travel = null
+  lean(pin)
   stage.style.removeProperty('transform')
   turn(up, up ? innerHeight - height - y : y)
   if (bounds) sides(bounds)
@@ -239,15 +261,16 @@ function rebound(axis, speed) {
 }
 document.addEventListener('nudge', e => {
   if (!shell || fixedPosition || held || !Number.isFinite(e.detail?.dy)) return
-  const { dy, last, left, right, vx, vy } = e.detail
+  const { dy, last, left, right, vx, vy, pin } = e.detail
   if (!push || e.detail.first) {
     push = {}
     beginTravel()
   }
+  if (Number.isFinite(pin)) travel.pin = pin
   moveTravel(travel.start + dy)
   const { y, bottom } = travel
-  const inset = (innerWidth - preferences.width) / 2
-  if ((vx < 0 && inset - left <= DOCK + .6) || (vx > 0 && right - inset - preferences.width <= DOCK + .6)) rebound('x', vx)
+  const inset = (innerWidth - preferences.width) / 2 + Math.min(travel.pin, travel.slack), width = preferences.width - travel.slack
+  if ((vx < 0 && inset - left <= DOCK + .6) || (vx > 0 && right - inset - width <= DOCK + .6)) rebound('x', vx)
   if ((vy < 0 && y === DOCK) || (vy > 0 && y === bottom)) rebound('y', vy)
   if (last) {
     push = null

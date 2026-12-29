@@ -15,8 +15,8 @@ function drawFace() {
     if (buttonOf(a).hidden) return
     for (const n of st.notices) {
       if (needsReply(n)) offer(n.type, a)
-      else if (n.type === 'done' && n.queue) offer('done', a)
-      else if (n.bad && !n.far) offer('error', a)
+      else if (n.type === 'done') { if (n.queue) offer(n.bad ? 'error' : 'done', a) }
+      else if (n.bad) offer('error', a)
     }
   })
   for (const s of sessions.values()) {
@@ -27,10 +27,11 @@ function drawFace() {
   }
   const face = $('face')
   if (face.dataset.mood !== mood) face.dataset.mood = mood
-  FaceMotion.show(resting && mood === 'idle' ? 'ready' : mood)
+  FaceMotion.show(mood)
   face.classList.toggle('waiting', mood === 'permission' || mood === 'question')
   const label = 'Steerbar · ' + tr('status.' + mood) + (sources.size ? ' · ' + [...sources].join(', ') : '')
-  if (face.title !== label) face.title = face.ariaLabel = label
+  if (face.ariaLabel !== label) face.ariaLabel = label
+  face.title = label + '\n' + tr(kept ? 'hint.collapse' : 'hint.expand')
 }
 
 /* El título que le ha puesto Claude. Mientras no lo tenga, tu primer mensaje: el proyecto es el mismo

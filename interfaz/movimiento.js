@@ -47,8 +47,11 @@ const Move = (() => {
   const going = new WeakMap()        // el viaje que lleva cada elemento
   const fading = new WeakMap()
   const halt = e => { going.get(e)?.cancel(); going.delete(e) }
+  /* How long until a piece looks settled in its place. The spring goes on a little longer, but it's no longer
+     noticeable. */
+  const settling = e => { const trip = going.get(e); return trip?.playState === 'running' ? Math.max(0, trip.effect.getTiming().duration * .65 - (trip.currentTime ?? 0)) : 0 }
   const travel = (e, y, timing) => { if (Math.abs(y) > .4) going.set(e, play(e, { translate: [`0 ${y}px`, '0 0'] }, timing)) }
-  const box = e => e.getBoundingClientRect()
+  const box = e => e.getBoundingClientRect(), shows = e => e.getClientRects().length > 0
   const clamp = (x, low, high) => Math.min(high, Math.max(low, x))
   let scene = null                   // mientras cambia: lo que se veía antes y lo que se va
   const inside = e => (e.classList.contains('block') ? e.lastElementChild : null)
@@ -64,13 +67,13 @@ const Move = (() => {
      done: a lo que se avisa cuando todo ha llegado a su sitio. */
   let ending = 0
   function grow(stage, change, { timing = GROW, landing, done } = {}) {
-    const card = stage.querySelector('.core'), list = card.querySelector('ul'), foot = card.querySelector('footer'), up = stage.classList.contains('arriba')
+    const card = stage.querySelector('.core'), list = card.querySelector('ul'), foot = card.querySelector('footer'), pin = card.querySelector('#pin-position'), up = stage.classList.contains('arriba')
     const paper = [...card.querySelector('.paper').children]
-    const parts = () => [...stage.querySelectorAll('[data-m]')].filter(e => !e.classList.contains('leaving') && e.getClientRects().length)
+    const parts = () => [...stage.querySelectorAll('[data-m]')].filter(e => !e.classList.contains('leaving') && shows(e))
     const where = e => { let y = 0; for (let x = e; x; x = x.offsetParent) y += x.offsetTop; return y + ' ' + e.offsetHeight }
 
     const seats = new Map(parts().map(e => [e, where(e)])), was = new Map([...seats.keys()].map(e => [e, look(e)]))
-    const seat = where(card), sheets = paper.map(box), listTop = box(list).top, ghosts = [], gone = []
+    const seat = where(card), sheets = paper.map(box), listTop = shows(list) ? box(list).top : null, ghosts = [], gone = []
     scene = { was, ghosts, gone }
     change()
     scene = null
@@ -80,13 +83,14 @@ const Move = (() => {
 
     if (done) { clearTimeout(ending); ending = setTimeout(done, timing.duration + 20) }
     for (const e of now) { halt(e); if (inside(e)) [...e.children].forEach(halt) }
-    paper.forEach(halt)
+    for (const e of [...paper, pin]) halt(e)
     const is = new Map(now.map(e => [e, look(e)]))
     // Lo que se ha movido un borde de una pieza. null: antes no estaba
     const gap = (e, side) => {
       if (e !== list) return was.has(e) ? was.get(e)[side] - is.get(e)[side] : null
       const row = [...list.children].find(li => was.has(li))
-      return row ? gap(row, 'top') : listTop - box(list).top
+      if (row) return gap(row, 'top')
+      return listTop === null || !shows(list) ? null : listTop - box(list).top      // with no open tabs it isn't there
     }
 
     for (const e of now) {
@@ -99,18 +103,23 @@ const Move = (() => {
     }
 
     // Los bloques nuevos, desde el lado que no se mueve hacia el que se aparta
-    const stack = [...card.children].filter(e => e === list || is.has(e)), order = up ? [...stack].reverse() : stack
+    const stack = [...card.children].filter(e => e === list ? shows(list) : is.has(e)), order = up ? [...stack].reverse() : stack
     const [near, far, sign] = up ? ['top', 'bottom', 1] : ['bottom', 'top', -1]
+    // With nothing beside it, the card's edge is what moves away: this happens when going from no tabs to a
+    // conversation
+    const lid = sheets[0].top - box(paper[0]).top, rim = up ? lid : sheets[2].bottom - box(paper[2]).bottom
+    travel(pin, lid, timing)
     for (let i = 0, edge = 0; i < order.length;) {
       const old = gap(order[i], near)
       if (old !== null) { edge = old; i++; continue }
       const run = []
       while (i < order.length && gap(order[i], near) === null) run.push(order[i++])
-      const high = run.reduce((h, e) => h + e.offsetHeight, 0), next = i < order.length ? gap(order[i], far) : edge
+      const high = run.reduce((h, e) => h + e.offsetHeight, 0), next = i < order.length ? gap(order[i], far) : rim
       const covered = clamp((next - edge) * sign, 0, high) / (high || 1)
       for (const e of run) {
         const cut = e.offsetHeight * covered * sign
         if (inside(e)) { travel(e, edge + cut, timing); still(e, -cut, timing) }
+        else if (e !== list) travel(e, e === run[0] ? 0 : next, timing)      // the header and the footer, each with its own edge
         play(inside(e) ?? e, { opacity: [0, 1] }, { duration: 180, easing: 'ease-out' })
         edge += cut
       }
@@ -180,6 +189,86 @@ const Move = (() => {
     fading.get(e)?.cancel()
     e.classList.remove('leaving')
     Object.assign(e.style, { top: '', bottom: '', left: '', width: '' })
+  }
+
+  /* ---------- The tab row ---------- */
+
+  let rowing = []                    // the row's running animations
+  const rising = new WeakMap()
+  const span = e => { const s = getComputedStyle(e); return { width: parseFloat(s.width), margin: parseFloat(s.marginRight), pad: parseFloat(s.paddingLeft), opacity: +s.opacity } }
+  const isGap = e => e.classList.contains('tab-gap')
+
+  /* Runs `change`, which adds, removes or changes what is in the row, and takes each item from the width it had
+     to the one it should have. They all move at once and each in its place: nothing overlaps or jumps. A
+     removed item leaves a gap holding its copy, which closes while its neighbours take the space. `bye`
+     receives the removed item and its copy, and returns how long it takes to dissolve: until then the row
+     doesn't move. */
+  function row(line, change, bye) {
+    const items = () => [...line.children].filter(shows)
+    const was = new Map(items().map(e => [e, span(e)])), before = [...was.keys()].filter(e => !isGap(e))
+    // The arrow and the permissions are styled by id, which the copy can't have
+    const looks = new Map(before.filter(e => e.id).map(e => { const s = getComputedStyle(e); return [e, { height: s.height, padding: s.padding, color: s.color, backgroundColor: s.backgroundColor, borderRadius: s.borderRadius }] }))
+    change()
+    const fresh = new Set(before.filter(e => rising.get(e)?.playState === 'running'))      // they were still coming in
+    for (const a of rowing) a.cancel()
+    rowing = []
+    if (!was.size || calm()) return line.querySelectorAll('.tab-gap').forEach(e => e.remove())
+
+    const now = items().filter(e => !isGap(e)), at = performance.now()
+    let last = null
+    for (const e of [...was.keys()]) {
+      // When quickly returning to another agent, the remaining gap stays behind the item it had in front
+      if (isGap(e) && last) last.after(e)
+      if (isGap(e) || now.includes(e)) { last = e; continue }
+      const ghost = e.cloneNode(true), tab = e.classList.contains('tab'), gap = document.createElement('div')
+      ghost.removeAttribute('id')
+      ghost.hidden = false
+      ghost.inert = true
+      ghost.className = 'tab-exit' + (tab && e.classList.contains('on') ? ' on' : '')
+      Object.assign(ghost.style, looks.get(e))
+      gap.className = 'tab-gap'
+      gap.ariaHidden = 'true'
+      gap.append(ghost)
+      if (last) last.after(gap); else line.prepend(gap)
+      gap.until = at + bye(e, ghost)
+      // Another one takes its exact place: when changing agent, or when starting the one that hadn't been
+      // started
+      const heir = now[before.indexOf(e)]
+      if (tab && gap.until === at && heir?.classList.contains('tab') && !was.has(heir)) {
+        gap.remove()
+        was.set(heir, was.get(e))
+        play(heir.firstElementChild, { opacity: [0, 1] }, { duration: 180, easing: 'ease-out' })
+        last = heir
+        continue
+      }
+      was.set(gap, was.get(e))
+      last = gap
+    }
+
+    const gaps = [...line.querySelectorAll('.tab-gap')], none = { width: 0, margin: -parseFloat(getComputedStyle(line).columnGap), pad: 0 }
+    for (const e of gaps) e.hidden = true
+    const to = new Map(now.map(e => [e, span(e)]))
+    for (const e of gaps) { e.hidden = false; to.set(e, none) }
+    const far = (a, b) => Math.abs(a.width - b.width) + Math.abs(a.margin - b.margin) > .4
+    if (![...to].some(([e, b]) => far(was.get(e) ?? none, b))) return gaps.forEach(e => e.remove())
+
+    // A gap that is empty too early means it was interrupted: there is nothing to wait for
+    const delay = Math.max(0, ...gaps.map(e => (e.firstChild ? e.until - at : 0))), timing = { ...spring(delay ? .4 : .3), delay }
+    for (const [e, b] of to) {
+      const a = was.get(e) ?? none, px = k => [a[k] + 'px', b[k] + 'px'], born = !isGap(e) && (!was.has(e) || fresh.has(e))
+      const frames = { minWidth: px('width'), maxWidth: px('width'), marginRight: px('margin'), paddingInline: px('pad') }
+      if (born) frames.overflow = ['clip', 'clip']      // while it is narrow, its title doesn't stick out
+      const trip = play(e, frames, timing)
+      rowing.push(trip)
+      if (isGap(e)) {
+        trip.onfinish = () => e.remove()
+        if (e.firstChild && e.until <= at) rowing.push(play(e, { opacity: [a.opacity, 0] }, { duration: 160, delay, easing: 'ease-out', fill: 'both' }))
+      } else if (born) {
+        const rise = play(e, [{ opacity: was.has(e) ? a.opacity : 0 }, {}], { duration: 200, delay, easing: 'ease-out' })
+        rising.set(e, rise)
+        rowing.push(rise)
+      }
+    }
   }
 
   /* La pregunta siguiente entra por la derecha; la anterior, si vuelves, por la izquierda */
@@ -413,5 +502,5 @@ const Move = (() => {
     setTimeout(() => e.classList.add('drawn'), calm() ? 0 : 110)
   }
 
-  return { spring, grow, swap, turn, toggle, list, mark, phrase, roll, dots, fly, launch, fill, hold, light, warm, seal, PUSH }
+  return { spring, grow, settling, row, swap, turn, toggle, list, mark, phrase, roll, dots, fly, launch, fill, hold, light, warm, seal, PUSH }
 })()

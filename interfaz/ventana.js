@@ -57,7 +57,7 @@ function wake(a = app) {
    cambio de volumen. */
 let leaving = 0, toward = null
 function hover(inside) {
-  if (resting || stage.classList.contains('travelling')) return
+  if (stage.classList.contains('travelling')) return
   if (toward === inside) return
   clearTimeout(leaving)
   toward = inside
@@ -79,6 +79,15 @@ document.addEventListener('mouse', e => hover(e.detail))
 /* Le dice a la ventana qué zonas son Steerbar; el resto deja pasar los clics a lo que haya detrás.
    Con los botones fuera cuenta todo el rectángulo, para no perder el ratón por los huecos. */
 let shapeSent = '', shapeTimer = 0
+/* On collapsing, the face moves out from under the mouse. The space it leaves still counts for a moment: if a
+   second click comes, the program behind must not get it. */
+let trace = null, traceTimer = 0
+function footprint(ms) {
+  const { x, y, right, bottom } = $('face').getBoundingClientRect()
+  trace = [x, y, right, bottom]
+  clearTimeout(traceTimer)
+  traceTimer = setTimeout(() => { trace = null; shape() }, ms)
+}
 function shape() {
   if (!shell || shapeTimer || stage.classList.contains('travelling')) return
   shapeTimer = setTimeout(() => {
@@ -100,10 +109,12 @@ function shape() {
       const edge = (i, pick, gap) => pick(...boxes.map(b => b[i])) + gap
       boxes = [[edge(0, Math.min, -10), edge(1, Math.min, -10), edge(2, Math.max, 10), edge(3, Math.max, 10)]]
     }
-    const rects = boxes.map(([x, y, right, bottom]) => [x, y, right - x, bottom - y].map(Math.round)), sig = JSON.stringify(rects)
-    if (sig !== shapeSent) { shapeSent = sig; window_('shape', { rects }) }
+    if (trace) boxes.push(trace)
+    const rects = boxes.map(([x, y, right, bottom]) => [x, y, right - x, bottom - y].map(Math.round))
+    const look = { rects, slack: slack() }, sig = JSON.stringify(look)
+    if (sig !== shapeSent) { shapeSent = sig; window_('shape', look) }
   }, 40)
 }
 const resized = new ResizeObserver(shape)
-for (const e of [core, detail, $('lower'), $('rail')]) resized.observe(e)
+for (const e of [core, detail, $('lower'), $('rail'), $('tabs')]) resized.observe(e)
 stage.addEventListener('transitionend', shape)

@@ -24,6 +24,6 @@ Commit both the JSON file and `interfaz/catalogos.js`. The second one is generat
 
 ## Try it
 
-Inside `app`, build with `cargo build --release --locked -p steerbar`. In **Getting started**, or by right-clicking the face and going to **Options**, change the **Language**. Check the permission requests, the buttons, the tray menu and the compact size. Then close Steerbar and open it again to make sure it remembers your choice.
+Inside `app`, build with `cargo build --release --locked -p steerbar`. In **Getting started**, or by right-clicking the face and going to **Settings › General**, change the **Language**. Check the permission requests, the buttons, the tray menu and the compact size. Then close Steerbar and open it again to make sure it remembers your choice.
 
 **Automatic** looks at your Windows display languages on startup. For each one, it tries the exact variant first and then the base language: `es-MX` uses `es` if there’s no Mexican variant. If none is available, it uses English. A language you pick yourself always wins. Conversations, names and commands stay as they are.

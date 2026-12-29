@@ -20,7 +20,7 @@ use std::{panic, process, thread};
 use steerbar_nucleo::{Server, Shell, goodbye, note, side_job};
 use serde_json::{Value, json};
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{include_image, App, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -28,8 +28,8 @@ use desktop::Desktop;
 use key::Key;
 use place::Place;
 
-/// Tarjeta de 294 a 400 px y 82 px por lado para los controles y las sombras.
-const WIDTH: f64 = 564.0;
+/// A card 294 to 400 px wide with, on each side, room for the bar and for the hint that appears next to it.
+const WIDTH: f64 = 980.0;
 
 /// WebView2 frena las páginas que cree tapadas, y Steerbar tiene que seguir vivo sobre un juego.
 /// Las tres primeras son las que ya pone Tauri: al dar argumentos propios hay que repetirlas.
@@ -150,9 +150,8 @@ fn talk_key(app: &AppHandle, on: bool) -> Result<String, String> {
 struct Choices {
     show: MenuItem<tauri::Wry>,
     hide: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
-    capture: CheckMenuItem<tauri::Wry>,
-    gesture: CheckMenuItem<tauri::Wry>,
 }
 
 /// Lo que la interfaz le puede pedir a la ventana
@@ -160,7 +159,7 @@ fn orders(app: AppHandle) -> Shell {
     Box::new(move |order| {
         let place = app.try_state::<Arc<Place>>().ok_or("La ventana aún no está")?;
         match order["action"].as_str().unwrap_or_default() {
-            "shape" => place.set_shape(serde_json::from_value(order["rects"].clone()).map_err(|e| e.to_string())?),
+            "shape" => place.set_shape(serde_json::from_value(order["rects"].clone()).map_err(|e| e.to_string())?, order["slack"].as_f64().unwrap_or_default()),
             "drag" => place.grab(order["grab"].as_f64()),
             "fix-position" => return place.fix_position(order["fixed"].as_bool().ok_or("Falta el estado de la chincheta.")?),
             "mirror" => return Ok(place.mirror()),
@@ -185,16 +184,8 @@ fn orders(app: AppHandle) -> Shell {
                 return Ok(reply);
             }
             "options" => {
-                if let Some(items) = app.try_state::<Choices>() {
-                    if let Some(yes) = order["captured"].as_bool() {
-                        items.capture.set_checked(yes).map_err(|e| e.to_string())?;
-                        place.set_captured(yes);
-                    }
-                    if let Some(yes) = order["gesture"].as_bool() {
-                        items.gesture.set_checked(yes).map_err(|e| e.to_string())?;
-                        place.set_gestures(yes);
-                    }
-                }
+                if let Some(yes) = order["captured"].as_bool() { place.set_captured(yes); }
+                if let Some(yes) = order["gesture"].as_bool() { place.set_gestures(yes); }
                 if let Some(yes) = order["updates"].as_bool() { place.set_updates(yes); }
                 return Ok(json!({ "captured": place.is_captured(), "gesture": place.gestures(), "updates": place.updates(), "version": env!("CARGO_PKG_VERSION") }));
             }
@@ -233,8 +224,7 @@ impl Choices {
     fn translate(&self, labels: &language::Labels) -> tauri::Result<()> {
         self.show.set_text(&labels["tray.show"])?;
         self.hide.set_text(&labels["common.hide"])?;
-        self.capture.set_text(&labels["tray.capture"])?;
-        self.gesture.set_text(&labels["tray.move"])?;
+        self.settings.set_text(&labels["tray.settings"])?;
         self.quit.set_text(&labels["tray.quit"])
     }
 }
@@ -243,24 +233,25 @@ fn tray(app: &App) -> tauri::Result<()> {
     let labels = language::startup();
     let show = MenuItem::with_id(app, "show", &labels["tray.show"], true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", &labels["common.hide"], true, None::<&str>)?;
-    let captured = app.state::<Arc<Place>>().is_captured();
-    let captured = CheckMenuItem::with_id(app, "captured", &labels["tray.capture"], true, captured, None::<&str>)?;
-    let gesture = app.state::<Arc<Place>>().gestures();
-    let gesture = CheckMenuItem::with_id(app, "gesture", &labels["tray.move"], cfg!(windows), gesture, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", &labels["tray.settings"], true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &labels["tray.quit"], true, None::<&str>)?;
     let line = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &hide, &line, &gesture, &captured, &line, &quit])?;
-    app.manage(Choices { show, hide, quit, capture: captured.clone(), gesture: gesture.clone() });
+    let menu = Menu::with_items(app, &[&show, &hide, &line, &settings, &line, &quit])?;
+    app.manage(Choices { show, hide, settings, quit });
     TrayIconBuilder::new()
         .icon(small_icon(app))
         .tooltip("Steerbar")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| match event.id().as_ref() {
+        .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => desktop(app, Desktop::show),
             "hide" => desktop(app, Desktop::hide),
-            "captured" => app.state::<Arc<Place>>().set_captured(captured.is_checked().unwrap_or_default()),
-            "gesture" => app.state::<Arc<Place>>().set_gestures(gesture.is_checked().unwrap_or_default()),
+            "settings" => {
+                desktop(app, Desktop::show);
+                if let Some(page) = app.get_webview_window("hud") {
+                    tell(&page, "settings", &json!(true));
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })

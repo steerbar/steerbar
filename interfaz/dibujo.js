@@ -66,7 +66,7 @@ function commandBox({ tool, input: i, kind }, above = false) {
 function heading(n, text, count = '') {
   const what = el('p', 'what'), agent = n.request.agent && sessions.get(n.session)?.agents.find(x => x.id === n.request.agent)
   what.append(el('span', 'more', count), text)
-  return agent && !n.separate ? [what, el('p', 'about', tr('permission.agent', { name: agent.name }))] : [what]
+  return agent && !n.separate ? [what, el('p', 'about', tr('permission.agent', { name: agent.name || tr('requests.agent') }))] : [what]
 }
 
 function permissionBox(n) {
@@ -174,18 +174,18 @@ function nothing(s) {
   if ((awaitingSnapshot || s?.stale) && !topNotice(app)) return [tr('empty.starting'), '', 'loading']
   if (s) return null
   if (panel === 'setup') return [tr('empty.intro'), tr('empty.description')]
-  if (devices && !connected().length) return [tr('empty.welcome'), tr('empty.detect'), tr('empty.setup'), preferences.welcomed ? 'add' : 'setup']
-  if ((viewOf(app).mode || viewOf(app).project) && state[app].pinned !== NEW) return [tr('empty.filtered'), tr('empty.filter'), tr('empty.view'), 'sessions']
+  if (!connected().length) return [tr('empty.welcome'), tr(APPS.some(one => one.own && one.on) ? 'empty.detect' : 'empty.choose'), tr('empty.setup'), () => preferences.welcomed ? openSettings('agents') : startSetup()]
   if (state[app].pinned === NEW && expected?.app === app) return [tr('empty.begin'), tr('empty.sending', { name })]
   if (state[app].pinned === NEW) return [tr('empty.new'), !own ? tr('empty.write') : id === 'chatgpt' ? tr('empty.chat') : tr(onlyTerminal() ? 'empty.claudeTerminal' : 'empty.claude')]
-  if (ofApp(app).some(s => hiddenTabs.has(app + keyOf(s)))) return [tr('empty.hidden'), tr('empty.restore'), tr('empty.view'), 'sessions']
+  const shutOnes = shutTalks(app).length
+  if (shutOnes) return [tr('empty.hidden'), tr('empty.shut', { count: shutOnes, name }), tr('empty.view'), () => openPanel('sessions')]
   if (!own) return idleAgent(app)
   if (id === 'chatgpt') return [tr('empty.noChats'), tr('empty.startChat')]
-  if (plugin === 'missing') return [tr('empty.noClaude'), tr('empty.plugin'), tr('setup.connect')]
-  if (plugin === 'old') return [tr('empty.update'), tr('empty.old'), tr('setup.update')]
+  if (plugin === 'missing') return [tr('empty.noClaude'), tr('empty.plugin'), tr('setup.connect'), () => connect(true)]
+  if (plugin === 'old') return [tr('empty.update'), tr('empty.old'), tr('setup.update'), () => connect(true)]
   return [tr('empty.noSessions'), tr('empty.startClaude')]
 }
-function nothingBox([title, text, action, target]) {
+function nothingBox([title, text, action, act]) {
   const box = el('div', 'nothing')
   if (action === 'loading') {
     box.classList.add('loading')
@@ -193,12 +193,7 @@ function nothingBox([title, text, action, target]) {
     return box
   }
   box.append(el('p', 'what', title), el('p', '', text))
-  if (action) box.append(button(action, 'wide', () => {
-    if (target === NEW) fresh(app)
-    else if (target === 'plugin') showPlugin(APPS[app].id)
-    else if (target) openPanel(target)
-    else connect(true)
-  }))
+  if (action) box.append(button(action, 'wide', act))
   if (pluginError) box.append(el('p', 'hint error', pluginError))
   return box
 }
@@ -226,7 +221,7 @@ function drawNotice(n) {
 }
 
 /* Lo que dice el agente mientras trabaja y, al terminar, el principio de su respuesta */
-function drawSaid(n, text, other) {
+function drawSaid(n, text) {
   const said = $('said')
   if (said.hidden || said.notice !== n || said.lang !== locale) {      // el mismo texto que crece conserva su caja
     const more = button(tr('answer.full'), 'link', () => { const s = sessions.get(n.session); if (s && s !== shown(app)) go(app, keyOf(s)); openPanel('final') })
@@ -235,7 +230,6 @@ function drawSaid(n, text, other) {
       const one = copy('t-done'), tell = one.querySelector('.tell')
       one.querySelector('.seal').classList.add(n.bad ? 'wrong' : 'good')
       tell.append(el('p', 'what', n.refused ? tr('answer.refused', { app: APPS[app].name }) : n.bad ? tr('status.failed') : tr('answer.done')))
-      if (other) tell.append(el('p', 'about', other))
       const hide = button(tr('common.hide'), 'link quiet', () => {
         hiddenFinals.add(sessions.get(n.session)?.turn?.id)
         if (glow?.session === n.session) glow = null
@@ -284,8 +278,76 @@ function drawShot(n) {
   showBox($('shot'), box)
 }
 
+/* ---------- The agents box ---------- */
+
+const STAY = 8000            // how long it stays once they have all finished
+const STAY_WRONG = 60000     // and if any of them failed
+const DOTS = 24              // how many can be told apart in one line on the narrowest card
+const atWork = x => !x.end && x.status === 'running'
+
+/* The ones shown together: those of a Claude Code workflow or, otherwise, those that have been working at the
+   same time. ChatGPT's reviews aren't work. Nothing is known about the ones yet to be launched, and they aren't
+   counted. */
+function teamOf(s, now = Date.now()) {
+  const all = s?.online && !s.stale ? s.agents.filter(x => !x.review).sort((x, y) => x.at - y.at) : []
+  const teams = Map.groupBy(all, x => x.run?.id || ''), loose = teams.get('')
+  if (loose) {
+    // One that finished half an hour ago doesn't belong with the one starting now
+    let from = 0, last = 0
+    loose.forEach((x, i) => { if (last && x.at > last + STAY) from = i; last = Math.max(last, atWork(x) ? Infinity : x.end) })
+    teams.set('', loose.slice(from))
+  }
+  let best = null
+  for (const [run, list] of teams) {
+    const busy = list.filter(atWork), wrong = list.filter(x => x.status === 'failed').length, end = busy.length ? 0 : Math.max(...list.map(x => x.end))
+    // A workflow may be left with nobody for a moment between phases. Loose ones, once the turn is over, no
+    // longer
+    const until = busy.length ? Infinity : !run && s.status === 'idle' ? 0 : end + (wrong ? STAY_WRONG : STAY)
+    if (until <= now) continue
+    const rank = [busy.length || now < end + STAY ? 1 : 0, run ? 1 : 0, list[0].at], ahead = best ? rank.findIndex((x, i) => x !== best.rank[i]) : 0
+    if (ahead >= 0 && (!best || rank[ahead] > best.rank[ahead])) best = { run, list, busy, wrong, at: list[0].at, end, until, rank }
+  }
+  // The ones the title doesn't name
+  if (best) best.more = best.run ? all.filter(atWork).length - best.busy.length : (best.busy.length ? all.filter(atWork) : best.list).length - 1
+  return best
+}
+
+/* What it reads, except the time, which `renderTime` takes care of */
+function tellTeam({ run, list, busy, wrong, more }) {
+  const roles = new Set(list.map(x => x.type)), [role] = roles, count = list.length
+  const name = run ? list.find(x => x.run.name)?.run.name || tr('agents.workflow') : (busy[0] ?? list[0]).name || tr('requests.agent')
+  const kind = run ? tr('agents.workflow') : roles.size === 1 && role && role !== 'default' ? role : tr(count > 1 ? 'nav.agents' : 'requests.agent')
+  const dots = [...list.filter(x => !atWork(x)).sort((x, y) => x.end - y.end).map(x => ({ completed: 'ok', failed: 'bad' }[x.status] ?? 'no')), ...busy.map(() => 'now')]
+  return { name, more: more > 0 ? '+' + more : '', kind: kind === name ? '' : kind, count: tr('agents.total', { count }), hidden: count > DOTS ? '+' + (count - DOTS) : '', dots: dots.slice(-DOTS), wrong: wrong ? tr('agents.wrong', { count: wrong }) : '', about: tr('agents.progress', { done: count - busy.length, count }) }
+}
+
+/* The pieces are always the same and only what they say changes: it neither flickers nor moves the card */
+function drawTeam(t, on) {
+  const box = $('team').querySelector('button'), [top, facts, line] = box.children, row = line.children[1]
+  const say = (e, text) => { if (e.textContent !== text) e.textContent = text }
+  say(top.children[0], t.name)
+  say(top.children[1], t.more)
+  say(facts.children[0], t.kind)
+  say(facts.children[1], t.count)
+  say(line.children[0], t.hidden)
+  say(line.children[2], t.wrong)
+  while (row.children.length > t.dots.length) row.lastElementChild.remove()
+  while (row.children.length < t.dots.length) row.append(el('i'))
+  t.dots.forEach((look, i) => { if (row.children[i].className !== look) row.children[i].className = look })
+  const about = [t.about, t.wrong].filter(Boolean).join(' · ')
+  box.title = t.name + '\n' + about
+  box.ariaLabel = [t.name, t.kind, about, tr('nav.agents')].filter(Boolean).join('. ')
+  box.ariaExpanded = String(on)
+}
+
 const TASK = { completed: 'done', in_progress: 'now' }
 const toolStates = () => ({ ok: ['done'], error: ['bad', tr('task.failed')], denied: ['no', tr('task.denied')], stopped: ['no', tr('task.stopped')] })
+/* What it has done this turn, without its subagents' work, and how each thing is counted */
+const workOf = s => s.tools.filter(t => !t.agent && t.turn === s.turn?.id && !HIDDEN.test(t.name))
+function toolRow(t, TOOL) {
+  const [state, note = t.end - t.at >= 1000 ? clock(t.end - t.at) : ''] = t.end ? TOOL[t.status] ?? TOOL.ok : ['now', '']
+  return { id: t.id, text: brief(t.name, t.input), state, note }
+}
 
 /* El plan de Claude. Si no lleva ninguno, sus últimas acciones, menos la que espera tu permiso. */
 function rowsOf(s) {
@@ -294,10 +356,7 @@ function rowsOf(s) {
   const wait = state[appOf(s)].notices.map(n => n.request).filter(r => r?.session === s.id)
   const TOOL = toolStates()
   const asks = t => wait.some(r => r.id === t.id || (r.app && !r.agent && !t.end))
-  return s.tools.filter(t => !t.agent && t.turn === s.turn?.id && !HIDDEN.test(t.name) && !asks(t)).slice(-5).map(t => {
-    const [look, note = t.end - t.at >= 1000 ? clock(t.end - t.at) : ''] = t.end ? TOOL[t.status] ?? TOOL.ok : ['now', '']
-    return { id: t.id, text: brief(t.name, t.input), state: look, note, pick: { id: t.id, name: t.name, input: t.input, end: t.end, status: t.status } }
-  })
+  return workOf(s).filter(t => !asks(t)).slice(-5).map(t => ({ ...toolRow(t, TOOL), pick: { id: t.id, name: t.name, input: t.input, end: t.end, status: t.status } }))
 }
 
 /* Las filas se quedan con el sitio que dejan los avisos: si no caben todas se ven las de
@@ -308,7 +367,7 @@ function drawRows(s, rows, waiting) {
   const ul = $('tasks'), key = [app, s?.id, !!s?.tasks.length].join(), soft = msg.hidden ? !$('said').hidden && $('said').querySelector('.words') : msg.querySelector('.cmd')
   if (soft) soft.style.maxHeight = ''
   const all = parseFloat(getComputedStyle(stage).maxHeight) || innerHeight - 52
-  const room = all - $('tabs').offsetHeight - $('lower').offsetHeight - 8 - (panel ? 208 : 0) - (core.offsetHeight - ul.offsetHeight)
+  const room = all - $('tabs').offsetHeight - $('lower').offsetHeight - 8 - (result ? 248 : panel ? 208 : 0) - (core.offsetHeight - ul.offsetHeight)
   const tight = rows.length > 7 || rows.length * 29 + 34 > room
   const fit = clamp(Math.floor((room - 34) / (tight ? 25 : 29)), waiting ? 0 : 1, rows.length)
   if (soft && room < 14) soft.style.maxHeight = Math.max(64, soft.offsetHeight + room - 14) + 'px'
@@ -329,7 +388,9 @@ function drawHead(s) {
   $('project').replaceChildren(el('span', '', s ? called(s) : ''))
   $('project').title = s ? [tr('session.switch'), called(s), !scratch(s) && s.project, s.cwd].filter(Boolean).join('\n') : ''
   // Un hilo de Claude puede tener parte del plan recogida: entonces no se sabe la cuenta
-  $('count').textContent = s?.tasks.length && !s.more ? s.tasks.filter(t => t.status === 'completed').length + '/' + s.tasks.length : ''
+  const total = s && !s.more ? s.tasks.length : 0, done = total && s.tasks.filter(t => t.status === 'completed').length
+  $('count').textContent = total ? done + '/' + total : ''
+  $('count').title = total ? tr('hint.steps', { done, total }) : ''
 }
 
 /* Una marca por sesión, y su color dice cómo va */
@@ -345,25 +406,28 @@ function once(zone, data, draw) {
   draw()
 }
 
-let lit = '', waking = 0
+let lit = '', waking = 0, team = null, parting = 0
 function render() {
   if (stage.hidden) return       // oculta no se puede medir; al volver se dibuja lo que haya
   if (panel === 'approvals' && !separateRequests().length) openPanel('')
   syncApps()
   if (pinPosition.lang !== locale) { pinPosition.lang = locale; showPin(fixedPosition) }
   presentResult()
-  updateRest()
-  stage.classList.toggle('ready', resting)
-  $('quick').hidden = !resting
   dress(stage, app)
   stage.classList.toggle('presenting', !!result)
+  stage.classList.toggle('failing', !!result?.bad)
   // Para medir las filas se necesita el alto de la tarjeta, no los 56 px del icono.
-  stage.classList.toggle('closed', !kept || resting)
+  stage.classList.toggle('closed', !kept)
   const st = state[app], s = shown(app), top = topNotice(app), none = nothing(s), up = stage.classList.contains('arriba')
   if (s) unseen.delete(s.id)
   const find = type => st.notices.findLast(n => n.type === type && (type === 'done' ? showsDone(n, s) : n.session === s?.id))
   const note = top ?? st.notices.find(n => n.type === 'ack' && (!n.session || n.session === (s?.id ?? NEW))), quiet = top || none
   const said = quiet ? undefined : find('done') ?? find('live'), image = quiet ? undefined : find('image')
+  // When collapsed it isn't visible, so there's no need to look at it. With a permission in front, the room is
+  // for the permission
+  team = quiet || !kept ? null : teamOf(s)
+  clearTimeout(parting)
+  if (team?.end) parting = setTimeout(refresh, team.until - Date.now() + 20)
 
   const id = top ? top.id + '/' + top.step : ''
   if (id !== shownId) {
@@ -378,6 +442,10 @@ function render() {
     }
   }
 
+  if (team) {
+    const tells = tellTeam(team), on = panel === 'agents'
+    once('crew', [tells, on], () => drawTeam(tells, on))
+  }
   /* Lo que cambia el alto de la tarjeta se hace todo junto, para que se mueva una sola vez */
   const changes = [], rows = none ? [] : rowsOf(s)
   // La ventana de Claude ya resume su último paso en la línea de estado.
@@ -389,11 +457,11 @@ function render() {
   zone('none', !!none, () => core.classList.toggle('none', !!none))
   zone('head', s && [s.id, called(s), s.project, s.cwd, s.more, s.tasks.map(t => t.status)], () => drawHead(s))
   zone('msg', none ? [none, pluginError] : note && [note.id, note.message, note.step, note.failed, note.message ? note.status === 'refused' : note.text, note.bad], () => { none ? showBox(msg, nothingBox(none)) : note ? drawNotice(note) : (msg.hidden = true) })
-  const speaker = said && sessions.get(said.session), other = speaker && speaker !== s ? called(speaker) : ''
-  const text = !said ? '' : said.type === 'done' ? said.text : speaker.text.slice(speaker.textFrom)
-  zone('said', said && [said.type, said.session, said.turn, text, other], () => { said ? drawSaid(said, text, other) : ($('said').hidden = true) })
+  const text = !said ? '' : said.type === 'done' ? said.text : s.text.slice(s.textFrom)
+  zone('said', said && [said.type, said.session, said.turn, text], () => { said ? drawSaid(said, text) : ($('said').hidden = true) })
   zone('shot', image && [image.session, image.shots.map(x => x.id)], () => { image ? drawShot(image) : ($('shot').hidden = true) })
-  zone('tasks', [kept, app, s?.id, rows, !!panel, !!top, up, innerHeight], () => {})
+  zone('team', !!team, () => { $('team').hidden = !team })
+  zone('tasks', [kept, app, s?.id, rows, !!panel, !!result, !!top, up, innerHeight], () => {})
   if (changes.length) {
     const calm = changes.every(([name]) => name === 'tasks' || name === 'head')
     Move.grow(stage, () => { for (const [, draw] of changes) draw(); drawRows(s, rows, !!top) }, { timing: calm ? Move.PUSH : undefined, landing, done: shape })
@@ -418,7 +486,7 @@ function render() {
   }
   const starting = here() === NEW
   core.classList.toggle('starting', starting)
-  const unfold = !resting && (opened || (!!panel && !result) || starting)
+  const unfold = (kept || !alone()) && (opened || (!!panel && !result) || starting)
   const fold = Flow.beforeRail(stage, unfold, buttonOf(app))
   stage.classList.toggle('open', unfold)
   if (!kept || none || !stage.classList.contains('open')) contextMenu(false)
@@ -436,7 +504,7 @@ function render() {
 
   const limit = pressing(app), used = limit?.percentUsed, share = Math.round(used ?? 0), week = limit?.kind === 'seven_day'
   $('spent').hidden = $('used').hidden = used == null
-  $('spent').title = week ? tr('meter.weekHint') : tr('meter.sessionHint')
+  $('spent').title = [week ? tr('meter.weekHint') : tr('meter.sessionHint'), limit?.resetsAt && tr('meter.reset', { time: when.format(new Date(limit.resetsAt)) })].filter(Boolean).join('\n')
   $('spent').ariaLabel = tr(week ? 'meter.weekly' : 'meter.session', { percent: share })
   $('spent').lastElementChild.textContent = week ? tr('meter.weekOf') : tr('meter.sessionOf')
   $('used').style.transform = `scaleX(${clamp(share / 100, 0, 1)})`
@@ -453,6 +521,7 @@ function render() {
   $('arc').style.strokeDasharray = (context || 0) + ' 100'
   Move.roll($('usage').lastElementChild, context)
   $('usage').ariaLabel = context === '' ? tr('meter.title') : tr('meter.context', { percent: context })
+  $('usage').title = (context === '' ? tr('meter.title') : tr('hint.context', { percent: context })) + '\n' + tr('hint.usage')
 
   const pictures = s?.images ?? []
   once('pile', pictures.map(i => i.id), () => {
@@ -461,18 +530,20 @@ function render() {
     num.hidden = !pictures.length
     Move.roll(num, pictures.length)
     $('shots').ariaLabel = tr('shots.count', { count: pictures.length })
-    pile.replaceChildren(...pictures.slice(-3).map(p => { const img = el('img'); img.alt = ''; urlOf(p.id).then(url => { img.src = url }); return img }))
+    pile.replaceChildren(...pictures.slice(-3).map(p => { const img = el('img'); img.alt = ''; urlOf(p.id).then(url => { if (url) img.src = url; else { img.remove(); photo.toggleAttribute('hidden', pile.childElementCount > 0) } }); return img }))
   })
 
   // A un agente que solo se puede mirar también se le contesta si pide permiso o pregunta algo
   const open = takesText(top) || (starting ? may(app, 'new') : !!s?.online && may(app, 'write'))
-  input.placeholder = talk.on ? (talk.ending ? tr('common.wait') : tr('input.listen')) : !takesText(top) ? (may(app, starting ? 'new' : 'write') ? tr('input.write', { app: APPS[app].name }) : tr('input.readOnly')) : top.type === 'question' ? tr('input.other') : top.request.kind === 'plan' ? tr('input.plan') : tr('input.deny')
+  // With another conversation's result in front, it has to be clear which one your message goes to
+  const write = result && s && s.id !== result.session ? tr('input.to', { name: clip(called(s), 14) }) : tr('input.write', { app: APPS[app].name })
+  input.placeholder = talk.on ? (talk.ending ? tr('common.wait') : tr('input.listen')) : !takesText(top) ? (may(app, starting ? 'new' : 'write') ? write : tr('input.readOnly')) : top.type === 'question' ? tr('input.other') : top.request.kind === 'plan' ? tr('input.plan') : tr('input.deny')
   input.disabled = $('dictate').disabled = !open
   drawTabs()
   renderPanel()
   Flow.afterRail(fold)
   const tone = top ? (top.type === 'question' ? 'ask' : 'wait') : none ? '' : $('foot').dataset.tone
-  Flow.status(core, s?.id, tone, !!s?.online && !s.stale && kept && !resting && !offline)
+  Flow.status(core, s?.id, tone, !!s?.online && !s.stale && kept && !offline)
   shape()
 }
 
@@ -488,5 +559,7 @@ function renderTime() {
   const turn = shown(app)?.turn
   $('time').textContent = turn?.at ? clock((turn.end || Date.now()) - turn.at) : ''
   for (const e of scroll.querySelectorAll('[data-since]')) e.textContent = clock(Date.now() - e.dataset.since)
+  // A plugin may not say when its own started
+  if (team) $('team').querySelector('time').textContent = team.at ? clock((team.end || Date.now()) - team.at) : ''
 }
 setInterval(renderTime, 1000)

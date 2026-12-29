@@ -7,6 +7,7 @@
 /* La clave llega detrás de # y se quita de la barra de direcciones nada más leerla */
 const key = location.hash.slice(1) || (location.protocol === 'http:' && sessionStorage.getItem('steerbar')) || ''
 let awaitingSnapshot = !!key
+const BORN = Date.now()
 if (location.hash) {
   sessionStorage.setItem('steerbar', key)
   history.replaceState(null, '', location.pathname)
@@ -69,6 +70,7 @@ function receive(m) {
     case 'message': messageStatus(m); break
     case 'gone': gone(m.session); break
     case 'chatgpt': gpt = m; break
+    case 'agents': setHouse(m); break
     case 'usage': usage[m.app] = m.set; break
     case 'addons': setAddons(m.addons); break
     default: return
@@ -81,9 +83,8 @@ function hello(m) {
   awaitingSnapshot = false
   offline = ''
   shell = m.shell
-  plugin = m.plugin
+  setHouse(m)
   terminal = !!m.terminal
-  gpt = m.chatgpt
   usage = m.usage ?? {}
   document.documentElement.classList.toggle('shell', shell)
   setAddons(m.addons)
@@ -122,7 +123,8 @@ function applySession(id, set, online, news) {
   if (s.status === 'idle' && s.turn?.end && s.turn.id !== s.told) { s.told = s.turn.id; finished(a, s) }
   // Cuando Steerbar se abre con la conversación ya empezada, llega un momento después
   if (!known) { restoreFinals([s]); welcome(a, s); reclaim(s) }
-  const fresh = s.images.filter(i => !images.some(x => x.id === i.id))
+  // When Steerbar opens, the ones that were already there arrive too, and those aren't news
+  const fresh = s.images.filter(i => i.at >= BORN && !images.some(x => x.id === i.id))
   if (fresh.length) newImages(a, s, fresh)
   watchWaiting(s)
   watchDialogs(s)
@@ -147,7 +149,8 @@ function gone(id) {
   dropNotices(a, n => n.session === id && n.type !== 'ack' && !n.separate)
   if (glow?.session === id) glow = null
   sessions.delete(id)
-  if (s) hiddenTabs.delete(a + keyOf(s))
+  // The one from a window may come back with a different identifier: it stays closed, or open, as you left it
+  if (s && keyOf(s) === id) { hiddenTabs.delete(a + id); myTabs.delete(a + id) }
   unseen.delete(id)
   if (s && state[a].pinned === keyOf(s) && !chosen(a, keyOf(s))) release(a)
 }

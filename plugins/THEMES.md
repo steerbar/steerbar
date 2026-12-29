@@ -30,7 +30,7 @@ A folder with two files:
 }
 ```
 
-Copy the folder into the plugins folder (**＋ › Plugins › Open plugins folder**) and choose the theme under **＋ › Appearance**. There’s nothing to turn on, because it doesn’t run any program. To see a change, save the file and choose the theme again.
+Copy the folder into the plugins folder (**Settings › Plugins › Add plugin › Open plugins folder**) and choose the theme under **Settings › Look**. There’s nothing to turn on, because it doesn’t run any program. To see a change, save the file and choose the theme again.
 
 A plugin can bring several themes: one per file. Their `name` and `description` can also be translated with `translations`, just like [in `steerbar.json`](README.md).
 

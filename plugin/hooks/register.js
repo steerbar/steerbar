@@ -25,24 +25,29 @@ const fresh = () => ({
   app: 'claude', project: '', cwd: '', title: '', model: '', transcript: '',
   status: 'idle', waitingFor: '', turn: null, pace: newPace(), pens: [],
   tools: [], agents: [], tasks: [], images: [],
-  context: null, limits: [], limitsAt: 0, final: null,
+  context: null, limits: [], limitsAt: 0, cost: null, final: null,
 })
 
 let link = null              // { base, token } mientras Steerbar responde
 let connecting = false
-let sid = ''
+let sid = ''                 // empty between one conversation and the next: nothing is reported then
+let ended = ''               // the one that has just closed, which may still be listed as the current one
+let named = {}               // a conversation's title arrives before the conversation does
+let following = null
 let tasksDir = ''
 let visible = false          // en la app, una sesión sin ningún turno no se enseña
 let state = fresh()
 let dirty = new Set()        // campos de `state` que Steerbar aún no tiene
 let live = { turn: '', text: '', from: 0, sent: 0 }   // from: dónde empieza lo último que escribe
 let answer = ''              // texto del último paso: la respuesta final si no hay más
+let ledger = {}              // since: from when Claude Code counts what was spent. read: when it picked up that figure
 let flushing = null          // el envío en marcha
 let scheduled = false
-let listening = false
+let listening = ''           // the conversation whose messages are awaited
 const requests = new Map()   // permisos y preguntas a la espera de respuesta
 const asks = new Map()       // llamadas que necesitan permiso: id → { tool, input, agentId }
 const agents = new Map()
+const flows = new Map()      // what each workflow is called: its run → name
 const pens = new Map()       // pasos que se están escribiendo ahora, también los de subagentes
 const planning = new Map()   // cambios del plan pedidos y aún sin confirmar: id → { tool, input }
 let plan = []
@@ -60,10 +65,8 @@ async function connect($) {
     if (!(await isSteerbar($, base, Number(port), String(token)))) return
     link = { base, token: String(token) }
     if (!state.turn) await resume($)
-    dirty = new Set(Object.keys(state))
-    live.sent = 0
-    await flush($)
-    if (link) void listen($)
+    retell()
+    await present($)
   } catch {
     link = null              // Steerbar no está abierto
   } finally {
@@ -79,14 +82,26 @@ async function isSteerbar($, base, port, token) {
   return r.ok && JSON.parse(r.text).proof === proof(token, port, nonce)
 }
 
-// Al cambiar Steerbar de versión cambia este plugin, y Claude Code lo recarga cuando la sesión
-// queda libre. Steerbar recuerda lo que contaba el anterior, y así el último turno no se pierde.
+// Reports what Steerbar doesn't have and, once it knows the session, waits for what you write to it
+async function present($) {
+  if (!link) return connect($)
+  await flush($)
+  void listen($)
+}
+
+// When Steerbar's version changes so does this plugin, and Claude Code reloads it once the session is idle.
+// Steerbar remembers what the previous one reported, so the last turn isn't lost. The same goes for returning
+// to a conversation with /resume.
 async function resume($) {
-  const known = await post($, '/plugin/known', { session: sid })
-  if (!known?.set?.turn) return
+  const session = sid, known = await post($, '/plugin/known', { session })
+  if (!known?.set?.turn || state.turn || session !== sid) return
   for (const key of ['turn', 'tools', 'images', 'pace', 'final']) state[key] = known.set[key]
   for (const a of known.set.agents) agents.set(a.id, a)
   live = { turn: known.text.turn, text: known.text.add, from: known.text.from, sent: 0 }
+  showAgents($)
+  // If it has less than before it isn't the same count: the previous process closed without writing it down
+  const { cost } = known.set
+  if (cost && state.cost?.usd >= cost.usd) state.cost.read = ledger.read = cost.read
   await syncAgents($)
 }
 
@@ -105,6 +120,12 @@ async function post($, path, body, headers) {
     if (link === via) link = null
     return null
   }
+}
+
+// The next thing sent carries the whole conversation
+function retell() {
+  dirty = new Set(Object.keys(state))
+  live.sent = 0
 }
 
 function change($, patch) {
@@ -136,10 +157,7 @@ async function send($) {
     live.sent = live.text.length
   }
   const r = await post($, '/plugin/state', body)
-  if (r?.full && session === sid) {   // Steerbar no conocía la sesión: se le cuenta entera
-    dirty = new Set(Object.keys(state))
-    live.sent = 0
-  }
+  if (r?.full && session === sid) retell()   // Steerbar didn't know the session
 }
 
 /* ---------- Mensajes que llegan de Steerbar ---------- */
@@ -147,31 +165,32 @@ async function send($) {
 // Con $.http.fetch, Claude Code daría la sesión por ocupada mientras la consulta esté
 // abierta y no diría nunca que ha terminado. Con $.http.stream no pasa.
 async function listen($) {
-  if (listening) return
-  listening = true
-  while (link) {
+  if (!link || !visible || listening === sid) return
+  const session = listening = sid
+  while (link && listening === session) {
     const via = link
     let body = ''
     try {
       const feed = $.http.stream(`${via.base}/plugin/inbox`, {
         method: 'POST',
         headers: { authorization: `Bearer ${via.token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ session: sid }),
+        body: JSON.stringify({ session }),
       })
       for await (const part of feed) body += part.text
       if (!(await feed.result).ok) throw new Error('Steerbar no acepta la consulta')
-      for (const c of JSON.parse(body).commands) void run($, c)
+      for (const c of JSON.parse(body).commands) void run($, session, c)
     } catch {
       if (link === via) link = null
     }
   }
-  listening = false
+  if (listening === session) listening = ''
 }
 
-async function run($, c) {
+async function run($, session, c) {
   if (c.kind !== 'send') return
-  const session = sid
   try {
+    // If it has changed in the meantime, what was meant for one isn't written to the other
+    if ((await $.session.id()) !== session) throw new Error('Esa conversación está cerrada')
     // Con wait:false entra en el siguiente paso del turno en marcha, sin esperar a que acabe
     const sent = $.prompt.submit({ text: c.text, asUser: true, wait: false })
     void post($, '/plugin/result', { session, command: c.id, status: 'queued' })
@@ -185,6 +204,8 @@ async function run($, c) {
 /* ---------- Sesión ---------- */
 
 async function begin($) {
+  visible = false            // until everything about it is known
+  listening = ended = ''
   sid = await $.session.id()
   state = fresh()
   live = { turn: '', text: '', from: 0, sent: 0 }
@@ -194,25 +215,45 @@ async function begin($) {
   const [cwd, root, model, info, turns] = [await $.session.cwd(), await $.session.root(), await $.session.model(), await $.session.info(), await $.session.turns()]
   const config = configDir(info.transcriptPath)
   tasksDir = config && `${config}/tasks/${sid}`
-  // En una terminal, una sesión recién abierta ya está a la vista, y se le puede escribir desde aquí
-  visible = turns > 0 || (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'cli'
   Object.assign(state, { cwd, project: basename(root || cwd), model, transcript: info.transcriptPath ?? '' })
   if (info.state) Object.assign(state, { status: info.state.status, waitingFor: info.state.waitingFor ?? '' })
   await readTasks($)
-  if (visible) await recall($)
-  await measure($, await $.session.usage())
+  const spoken = turns > 0 && await recall($)
+  if (named.id === sid && named.title) state.title = named.title
+  const usage = await $.session.usage()
+  ledger = { since: usage.startedAt, read: await $.clock.now() }
+  await measure($, usage)
+  await resume($)
+  // In a terminal, a session that has just opened is already in view, and can be written to from here
+  visible = spoken || (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'cli'
+  retell()
 }
 
-// Al reanudar una conversación (o si Steerbar se instala a mitad) recupera título, plan y última respuesta
+/* With /clear, /resume or /branch the process carries on with another conversation, and nobody says it is
+   already in place: it is checked on every state change and, just in case, every so often. */
+const follow = $ => (following ??= catchUp($).catch(() => {}).finally(() => { following = null }))
+
+async function catchUp($) {
+  const id = await $.session.id()
+  if (id === sid || id === ended) return
+  if (sid) void post($, '/plugin/bye', { session: sid })
+  await begin($)
+  void present($)
+}
+
+// When a conversation is resumed (or Steerbar is installed halfway through) it recovers the title, the plan and
+// the last reply. Says whether anything has been said: after a /clear there is only the command itself.
 async function recall($) {
   const rows = await $.session.messages()
-  if ('deny' in rows) return
-  const first = rows.find(m => m.role === 'user' && m.text.trim())
+  if ('deny' in rows) return true
+  // Anything starting with a tag was put there by Claude Code: a `/…` command or a notice
+  const first = rows.find(m => m.role === 'user' && m.text.trim() && !m.text.trim().startsWith('<'))
   const last = rows.findLast(m => m.role === 'assistant' && m.text.trim())
   if (first) state.title = clip(first.text, 90)
   if (last) state.final = { text: last.text, at: 0 }
   for (const use of rows.flatMap(m => m.toolUses)) if (PLAN.test(use.tool) && use.text !== undefined && !use.isError) plan = planAfter(plan, use)
   if (unfinished(plan)) state.tasks = plan
+  return Boolean(first || last)
 }
 
 /* Claude dice los límites en cada respuesta del modelo. Sin un turno en marcha repite los de la
@@ -221,7 +262,13 @@ async function measure($, u) {
   const context = u.context ? { percent: u.context.percent ?? null, tokens: u.context.tokens ?? null, window: u.context.window ?? null } : null
   const limits = u.rateLimits ?? []
   change($, { context, limits })
+  spend($, u.cost)
   if (limits.length && state.turn && !state.turn.end) change($, { limitsAt: await $.clock.now() })
+}
+
+// It is an estimate by Claude Code, the same one /cost gives
+function spend($, cost) {
+  if (cost && cost.usd !== state.cost?.usd) change($, { cost: { usd: cost.usd, unknown: Boolean(cost.hasUnknownPrice), ...ledger } })
 }
 
 /* ---------- Plan y tareas ---------- */
@@ -315,7 +362,7 @@ function showAgents($) {
 
 async function syncAgents($) {
   const now = await $.clock.now()
-  const seen = new Set()
+  const seen = new Set(), was = JSON.stringify([...agents.values()])
   for (const a of await $.agent.list()) {
     seen.add(a.id)
     const old = agents.get(a.id)
@@ -325,14 +372,29 @@ async function syncAgents($) {
       status: running ? 'running' : old?.end ? old.status : a.taskStatus, end: running ? 0 : old?.end || now,
     })
   }
-  for (const [id, a] of agents) if (!a.end && !seen.has(id) && now - a.at > TICK_MS) agents.set(id, { ...a, status: 'completed', end: now })
-  showAgents($)
+  // The ones from a workflow are never in that list: their absence doesn't mean they have finished
+  for (const [id, a] of agents) if (!a.end && !a.run && !seen.has(id) && now - a.at > TICK_MS) agents.set(id, { ...a, status: 'completed', end: now })
+  if (JSON.stringify([...agents.values()]) !== was) showAgents($)
 }
 
 function agentEnded($, id, status, at) {
   const a = agents.get(id)
   if (!a) return
   agents.set(id, { ...a, status, end: at, tool: null })
+  showAgents($)
+}
+
+// One from a workflow may take more than one turn, and in between it looks finished
+function agentBack($, id) {
+  const a = agents.get(id)
+  if (!a?.run || !a.end) return
+  agents.set(id, { ...a, status: 'running', end: 0 })
+  showAgents($)
+}
+
+function nameFlow($, id, name) {
+  flows.set(id, name)
+  for (const [key, a] of agents) if (a.run?.id === id) agents.set(key, { ...a, run: { id, name } })
   showAgents($)
 }
 
@@ -393,20 +455,29 @@ export function register(on) {
     await begin($).catch(() => {})
     void connect($)
     $.clock.every(TICK_MS, async () => {
+      await follow($)
+      ended = ''             // if it is still the same in a while, it hasn't changed
       if (!link) await connect($)
       else if ([...agents.values()].some(a => !a.end)) await syncAgents($)
+      // Claude Code only reports at the end of a turn, and it also spends halfway through and a little later
+      if (link) spend($, (await $.session.usage()).cost)
     })
     return r
   })
 
   on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {   // the process carries on with another conversation
+      sid = listening = ''
+      ended = e.sessionId
+      visible = false
+    }
     await post($, '/plugin/bye', { session: e.sessionId, reason: e.reason })
-    if (e.reason === 'clear' || e.reason === 'resume') sid = ''   // el proceso sigue con otra conversación
     return next(e)
   })
 
   on('classic.SessionStart', ($, e, next) => {
-    if (e.session_title) change($, { title: e.session_title })
+    named = { id: e.session_id, title: e.session_title }
+    if (e.session_title && e.session_id === sid) change($, { title: e.session_title })
     return next(e)
   })
 
@@ -416,6 +487,7 @@ export function register(on) {
   })
 
   on('session.state', async ($, e, next) => {
+    await follow($)
     if (e.status !== 'waiting') for (const id of requests.keys()) closeRequest($, id, 'app')
     change($, { status: e.status, waitingFor: e.waitingFor ?? '' })
     if (e.status === 'waiting' && state.pace.phase) await phase($, 'you')
@@ -429,10 +501,17 @@ export function register(on) {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId) return next(e)
-    if ((await $.session.id()) !== sid) await begin($).catch(() => {})
+    if (e.agentId) {
+      agentBack($, e.agentId)
+      return next(e)
+    }
+    ended = ''
+    await follow($)
     const at = await $.clock.now()
-    for (const [id, a] of agents) if (a.end) agents.delete(id)
+    // A workflow carries on behind the conversation: while it lasts, it keeps count of the ones that have
+    // finished
+    const going = new Set([...agents.values()].filter(a => a.run && !a.end).map(a => a.run.id))
+    for (const [id, a] of agents) if (a.end && !going.has(a.run?.id)) agents.delete(id)
     live = { turn: e.turnId, text: '', from: 0, sent: 0 }
     answer = ''
     visible = true
@@ -443,7 +522,7 @@ export function register(on) {
       turn: { id: e.turnId, at, end: 0, reason: '' }, model: await $.session.model(),
       agents: [...agents.values()], tasks: state.tasks, ...(state.title ? {} : { title: clip(e.text, 90) }),
     })
-    void connect($)
+    void present($)
     return next(e)
   })
 
@@ -489,7 +568,8 @@ export function register(on) {
   on('turn.complete', async ($, e, next) => {
     const at = await $.clock.now()
     if (e.agentId) {
-      void syncAgents($)
+      if (agents.get(e.agentId)?.run) agentEnded($, e.agentId, { answer: 'completed', aborted: 'stopped' }[e.reason] ?? 'failed', at)
+      else void syncAgents($)
       return next(e)
     }
     const left = state.tools.some(t => !t.end && !t.agent)
@@ -516,6 +596,22 @@ export function register(on) {
     return next(e)
   })
 
+  // From a workflow only its name is needed: its script doesn't leave this place
+  on('tool.run', { tool: 'Workflow' }, async ($, e, next) => {
+    const r = await next(e), { runId, workflowName } = r?.result ?? {}
+    if (runId && typeof workflowName === 'string') nameFlow($, runId, clip(workflowName, 90))
+    return r
+  })
+
+  // In case one wasn't heard finishing: if no workflow is running when it stops, neither are its agents
+  on('classic.Stop', async ($, e, next) => {
+    if (e.background_tasks?.every(t => t.type !== 'workflow')) {
+      const at = await $.clock.now()
+      for (const [id, a] of agents) if (a.run && !a.end) agentEnded($, id, 'completed', at)
+    }
+    return next(e)
+  })
+
   // Mientras Claude mira la pantalla o mueve el ratón, Steerbar se aparta: ni sale en su captura
   // ni se lleva un clic que iba para otra ventana
   on('tool.run', { tool: SCREEN }, async ($, e, next) => {
@@ -531,7 +627,9 @@ export function register(on) {
   on('agent.spawn', async ($, e, next) => {
     const r = await next(e)
     if (r?.agentId) {
-      agents.set(r.agentId, { ...agents.get(r.agentId), id: r.agentId, type: e.subagentType, name: e.description || e.subagentType, parent: e.parentAgentId ?? '', at: await $.clock.now(), status: 'running', end: 0 })
+      // `run`: the workflow that launched it, either itself or through another of its agents
+      const id = e.workflow?.runId, run = id ? { id, name: flows.get(id) ?? '' } : agents.get(e.parentAgentId)?.run
+      agents.set(r.agentId, { ...agents.get(r.agentId), id: r.agentId, type: e.subagentType, name: e.description || e.subagentType, parent: e.parentAgentId ?? '', at: await $.clock.now(), status: 'running', end: 0, ...(run ? { run } : {}) })
       showAgents($)
     }
     return r

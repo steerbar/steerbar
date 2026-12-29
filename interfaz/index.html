@@ -15,6 +15,7 @@
   <symbol id="i-chatgpt" viewBox="0 0 24 24"><path d="M8.2 13.9L8.2 7.4A3.9 3.9 0 0 1 15.1 4.9M8.45 9.66L14.08 6.41A3.9 3.9 0 0 1 19.7 11.13M12.25 7.76L17.88 11.01A3.9 3.9 0 0 1 16.6 18.23M15.8 10.1L15.8 16.6A3.9 3.9 0 0 1 8.9 19.1M15.55 14.34L9.92 17.59A3.9 3.9 0 0 1 4.3 12.87M11.75 16.24L6.12 12.99A3.9 3.9 0 0 1 7.4 5.77"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5.5 13.5H11L10 21l8.5-11H13z"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
@@ -24,6 +25,8 @@
   <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M10 14.5h6m-2.4-2.4 2.4 2.4-2.4 2.4"/></symbol>
   <symbol id="i-plugin" viewBox="0 0 24 24"><path d="M9 6.5V6a2.5 2.5 0 0 1 5 0v.5h3.5a1 1 0 0 1 1 1V11H19a2.5 2.5 0 0 1 0 5h-.5v3.5a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V16H4a2.5 2.5 0 0 0 0-5h-.5V7.5a1 1 0 0 1 1-1Z"/></symbol>
   <symbol id="i-skin" viewBox="0 0 24 24"><path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.5 0 2-1 1.6-2.1-.6-1.6.3-2.9 2-2.9h2.2a3 3 0 0 0 3-3C20.8 7.400 17 3.200 12 3.200ZM7.400 12.200v.01M9.200 8.200v.01M13.600 7.300v.01M17 10v.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="3"/><path d="M15.5 5.5v-.3a1.7 1.7 0 0 0-1.7-1.7H5.2a1.7 1.7 0 0 0-1.7 1.7v8.6a1.7 1.7 0 0 0 1.7 1.7h.3"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9.4M18.6 7H20M4 17h1.4M10.6 17H20"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19.5 7"/></symbol>
 </svg>
 
@@ -32,7 +35,7 @@
     <div class="tabs" id="tabs" data-m>
       <button type="button" id="approvals" aria-controls="detail" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 20 6v5c0 5-3.1 8.3-8 10.4C7.1 19.3 4 16 4 11V6Z"/><path d="M12 8v4.5M12 16v.2"/></svg><span></span></button>
       <button type="button" id="others" hidden><svg><use href="#i-down"/></svg><i></i></button>
-      <button type="button" id="add" data-label="common.add"><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
+      <button type="button" id="add" data-label="tabs.add"><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
     </div>
 
     <section class="core" id="core">
@@ -45,11 +48,16 @@
       <div class="block" id="msg" data-m aria-live="polite" hidden></div>
       <div class="block said" id="said" data-m aria-live="polite" hidden></div>
       <div class="block" id="shot" data-m hidden></div>
+      <div class="block" id="team" data-m hidden><div><button type="button" class="team" aria-controls="detail" aria-expanded="false">
+        <span><b></b><i></i><svg><use href="#i-next"/></svg></span>
+        <span><span></span><span></span><time></time></span>
+        <span aria-hidden="true"><i></i><span class="crew"></span><em></em></span>
+      </button></div></div>
       <ul id="tasks"></ul>
       <footer class="foot" id="foot" data-m>
         <i class="used" id="used"></i>
         <div class="now-line"><i class="dot"></i><div class="phrase" id="status"></div></div>
-        <div class="facts"><time id="time"></time><span class="spent" id="spent" role="img"><span class="num" aria-hidden="true"></span> % <span class="of" aria-hidden="true"></span></span></div>
+        <div class="facts"><time id="time" data-title="hint.turn"></time><span class="spent" id="spent" role="img"><span class="num" aria-hidden="true"></span> % <span class="of" aria-hidden="true"></span></span></div>
       </footer>
       <i class="light"></i>
       <nav class="rail" id="rail" data-aria="nav.rail">
@@ -63,7 +71,6 @@
             </g>
           </svg>
         </button>
-        <button id="quick" type="button" data-label="nav.create" hidden><svg viewBox="0 0 24 24"><path class="plus-y" d="M12 5L12 19"/><path class="plus-x" d="M5 12L19 12"/></svg></button>
         <div class="apps" id="apps">
           <button type="button" id="claude"><svg><use href="#i-claude"/></svg><i></i></button>
           <button type="button" id="chatgpt"><svg><use href="#i-chatgpt"/></svg><i></i></button>
@@ -75,22 +82,25 @@
             <button type="button" id="final"><svg><use href="#i-page"/></svg><span data-text="nav.answer"></span></button>
           </div>
         </div>
+        <button type="button" id="settings" data-label="settings.title" aria-controls="detail"><svg><use href="#i-sliders"/></svg></button>
         <button type="button" id="hide" data-label="common.hide"><svg><use href="#i-close"/></svg></button>
       </nav>
     </section>
 
     <div class="lower" id="lower" data-m>
       <button type="button" id="shots" data-title="nav.crop" data-aria="nav.shots"><svg viewBox="0 0 24 24"><rect class="frame" x="3" y="5" width="18" height="14" rx="3"/><circle class="sun" cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2 4-4 4.5 4"/></svg><span class="pile"></span><span class="num" aria-hidden="true" hidden></span></button>
-      <button type="button" id="dictate" data-label="nav.dictate"><svg viewBox="0 0 24 24"><rect class="capsule" x="9" y="2" width="6" height="13" rx="3"/><path class="waves" d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg></button>
+      <button type="button" id="dictate" data-title="nav.talk" data-aria="nav.dictate"><svg viewBox="0 0 24 24"><rect class="capsule" x="9" y="2" width="6" height="13" rx="3"/><path class="waves" d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg></button>
       <form class="chat" id="chat"><textarea id="input" rows="1" autocomplete="off" data-aria="nav.input"></textarea><button data-label="common.send"><svg><use href="#i-send"/></svg></button></form>
     </div>
 
     <section class="detail" id="detail" data-m hidden>
       <header><h2 id="heading"></h2><button type="button" id="close" data-label="common.close"><svg><use href="#i-close"/></svg></button></header>
+      <div class="sections" id="sections" role="tablist" data-aria="settings.title" hidden></div>
       <div class="scroll" id="scroll"></div>
     </section>
 
     <div class="air" id="air" aria-hidden="true"></div>
+    <div class="tip" id="tip" role="tooltip" hidden></div>
   </div>
 </main>
 <div id="demo" hidden></div>
@@ -120,10 +130,12 @@
 <script src="actividad.js"></script>
 <script src="dibujo.js"></script>
 <script src="paneles.js"></script>
+<script src="ajustes.js"></script>
 <script src="empezar.js"></script>
 <script src="ventana.js"></script>
 <script src="hud.js"></script>
 <script src="sitio.js"></script>
+<script src="pistas.js"></script>
 <script src="partida.js"></script>
 <script src="voz.js"></script>
 <script src="plugins.js"></script>

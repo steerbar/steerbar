@@ -13,7 +13,7 @@ pub fn listen(on: impl Fn() -> bool, mut heard: impl FnMut(&[f32])) -> Result<()
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
     use windows::core::{Error, HRESULT};
 
-    use super::engine::RATE;
+    use super::RATE;
 
     const FLOATS: u16 = 3; // WAVE_FORMAT_IEEE_FLOAT
     const ROOM: i64 = 5_000_000; // medio segundo, en unidades de 100 ns
@@ -66,7 +66,7 @@ pub fn listen(on: impl Fn() -> bool, mut heard: impl FnMut(&[f32])) -> Result<()
     use std::time::Duration;
     use std::{env, fs, thread};
 
-    use super::engine::RATE;
+    use super::RATE;
 
     let path = env::var_os("STEERBAR_MICROFONO").ok_or("No hay ningún micrófono conectado.")?;
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
