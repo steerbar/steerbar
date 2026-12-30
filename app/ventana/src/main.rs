@@ -111,6 +111,9 @@ fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
         .content_protected(true)
         .visible(false)
         .additional_browser_args(BROWSER_ARGS)
+        // The page keeps its key to survive a reload. Without this WebView2 also writes it to disk, and any
+        // program that reads it there can approve permissions.
+        .incognito(true)
         .on_navigation(move |url| url.origin() == origin)
         .build()?;
     // A partir de aquí la ventana solo se cambia a través de `Desktop`

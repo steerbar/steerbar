@@ -116,6 +116,7 @@
     "permission.replace_all": "Cambia todas las veces que sale en el archivo",
     "permission.run_in_background": "Se queda en marcha en segundo plano",
     "permission.dangerouslyDisableSandbox": "Se ejecuta sin aislamiento (sandbox)",
+    "permission.folder": "Se ejecuta en {path}",
     "permission.agent": "Lo pide el subagente «{name}»",
     "permission.use": "Quiere usar «{tool}»",
     "permission.source": "Es una herramienta de «{name}»",
