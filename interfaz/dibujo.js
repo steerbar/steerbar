@@ -34,10 +34,18 @@ const plainly = value => written(value ?? '').replace(UNSEEN, c => c === '\r\n' 
 const EXTRA = { Bash: { timeout: 'number' }, PowerShell: { timeout: 'number' }, WebFetch: { prompt: 'string' } }
 const about = i => typeof i.description === 'string' ? i.description : ''
 
+/* Where it runs. The folder goes first because it says the most, then the way to it, as far as it fits */
+function placeLine(path) {
+  const line = el('div', 'place'), [name] = path.match(/[^\\/]*[\\/]*$/)
+  line.title = tr('permission.folder', { path })
+  line.append(icon('folder'), el('span', '', name), el('small', '', path.slice(0, -name.length)))
+  return line
+}
+
 /* Lo que se va a aprobar se enseña entero, no un resumen. Si una herramienta lleva algo más que lo
    que aquí se conoce, también sale: en qué ordenador se ejecuta importa tanto como el comando.
    Con `above` va en un permiso, debajo de su explicación. */
-function commandBox({ tool, input: i, kind }, above = false) {
+function commandBox({ tool, input: i, kind, folder }, above = false) {
   const box = el('div', 'cmd' + (kind === 'plan' ? ' words plan' : '')), told = new Set(switches(tool, i))
   for (const [name, type] of Object.entries(EXTRA[tool] ?? {})) if (typeof i[name] === type) told.add(name)
   // La descripción ya se dice encima
@@ -51,6 +59,7 @@ function commandBox({ tool, input: i, kind }, above = false) {
     return i.more ? tr('tool.more', { file: path, count: i.more }) : path || tr('tool.files')
   }
   const lines = (name, cls) => { for (const line of say(name).split('\n')) box.append(el('div', cls, (cls === 'out' ? '− ' : '+ ') + line)) }
+  if (folder) box.append(placeLine(plainly(folder)))
   if (kind === 'plan') { box.append(rich(say('plan'), true)); if (Array.isArray(i.allowedPrompts) && i.allowedPrompts.every(x => typeof x?.prompt === 'string' && x.prompt)) told.add('allowedPrompts') }
   else if (tool === 'Edit') { box.append(el('b', '', target())); lines('old_string', 'out'); lines('new_string', 'in') }
   else if (tool === 'Write') { box.append(el('b', '', target())); lines('content', 'in') }

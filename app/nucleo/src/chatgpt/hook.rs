@@ -8,7 +8,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::env;
 
@@ -55,9 +55,17 @@ fn shown(input: &Value) -> Value {
     all.into()
 }
 
+/// The folder where it runs, when it's outside the conversation's. Otherwise nothing is said: older versions of
+/// Codex send the conversation's for every command, even for those that run somewhere else.
+fn elsewhere<'a>(ask: &'a Value, turn: &Value) -> Option<&'a str> {
+    let is_inside = |folder: &Path| turn["cwd"].as_str().is_some_and(|home| folder.starts_with(home)) && !folder.components().any(|part| part == Component::ParentDir);
+    ask["cwd"].as_str().filter(|folder| !is_inside(Path::new(folder)))
+}
+
 fn decide() -> Option<(Value, impl FnOnce())> {
     let ask: Value = serde_json::from_reader(io::stdin()).ok()?;
-    if !asks_you(Path::new(ask["transcript_path"].as_str()?)) {
+    let turn = last_turn(Path::new(ask["transcript_path"].as_str()?));
+    if !asks_you(&turn) {
         return None;
     }
     let (link, id, started) = (link::read()?, token().ok()?, Instant::now());
@@ -65,7 +73,7 @@ fn decide() -> Option<(Value, impl FnOnce())> {
         return None;
     }
     let input = shown(&ask["tool_input"]);
-    let request = json!({ "id": id, "app": "chatgpt", "kind": "permission", "tool": ask["tool_name"], "input": input, "agent": ask["agent_id"] });
+    let request = json!({ "id": id, "app": "chatgpt", "kind": "permission", "tool": ask["tool_name"], "input": input, "folder": elsewhere(&ask, &turn), "agent": ask["agent_id"] });
     let mut body = json!({ "session": ask["session_id"], "id": id, "request": request });
     let answer = loop {
         let mut reply = post(&link, "/plugin/request", &body)?;
@@ -89,8 +97,8 @@ fn decide() -> Option<(Value, impl FnOnce())> {
     Some((json!({ "hookSpecificOutput": { "hookEventName": EVENT, "decision": decision } }), move || close("steerbar")))
 }
 
-/// ChatGPT puede tener quien revise los permisos por ti. Entonces no te los pide, y Steerbar tampoco.
-fn asks_you(transcript: &Path) -> bool {
+/// How the turn that asks was started, as the conversation's file tells it
+fn last_turn(transcript: &Path) -> Value {
     let read = || -> io::Result<Vec<u8>> {
         let mut file = File::open(transcript)?;
         file.seek(SeekFrom::Start(file.metadata()?.len().saturating_sub(LONG)))?;
@@ -100,8 +108,12 @@ fn asks_you(transcript: &Path) -> bool {
     };
     let text = read().unwrap_or_default();
     let turn = text.split(|b| *b == b'\n').rfind(|line| String::from_utf8_lossy(&line[..line.len().min(120)]).contains("\"type\":\"turn_context\""));
-    let turn: Value = turn.and_then(|line| serde_json::from_slice(line).ok()).unwrap_or_default();
-    turn["payload"]["approvals_reviewer"].as_str().is_none_or(|who| who == "user")
+    turn.and_then(|line| serde_json::from_slice::<Value>(line).ok()).map(|mut turn| turn["payload"].take()).unwrap_or_default()
+}
+
+/// ChatGPT puede tener quien revise los permisos por ti. Entonces no te los pide, y Steerbar tampoco.
+fn asks_you(turn: &Value) -> bool {
+    turn["approvals_reviewer"].as_str().is_none_or(|who| who == "user")
 }
 
 /// El puerto lo puede tener ahora otro programa. Antes de darle la clave y lo que quieres hacer, tiene que
@@ -316,6 +328,16 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_runs_in_another_folder_says_which() {
+        let turn = json!({ "cwd": "C:/project" });
+        for (folder, is_said) in [("C:/other", true), ("C:/project", false), ("C:/project/app", false), ("C:/project-2", true), ("C:/project/../other", true), ("C:/", true)] {
+            assert_eq!(elsewhere(&json!({ "cwd": folder }), &turn).is_some(), is_said, "{folder}");
+        }
+        assert_eq!(elsewhere(&json!({ "cwd": "C:/other" }), &Value::Null), Some("C:/other"), "when in doubt, it's said");
+        assert_eq!(elsewhere(&json!({}), &turn), None);
+    }
+
+    #[test]
     fn la_respuesta_llega_igual_por_cualquier_consola() {
         let answer = json!({ "message": "No, así no 👋\n\"ya\"" });
         let sent = plain(&answer);
@@ -367,7 +389,7 @@ mod tests {
         let turn = |who: Value| json!({ "timestamp": "2026-12-23T10:00:00Z", "type": "turn_context", "payload": { "approvals_reviewer": who } }).to_string() + "\n";
         for (turns, yours) in [(vec![], true), (vec![Value::Null], true), (vec![json!("auto_review"), json!("user")], true), (vec![json!("user"), json!("auto_review")], false)] {
             fs::write(&path, turns.into_iter().map(turn).collect::<String>() + "{\"type\":\"event_msg\"}\n").unwrap();
-            assert_eq!(asks_you(&path), yours);
+            assert_eq!(asks_you(&last_turn(&path)), yours);
         }
         fs::remove_dir_all(home).unwrap();
     }

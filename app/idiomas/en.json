@@ -116,6 +116,7 @@
     "permission.replace_all": "Replaces every occurrence in the file",
     "permission.run_in_background": "Keeps running in the background",
     "permission.dangerouslyDisableSandbox": "Runs outside the sandbox",
+    "permission.folder": "Runs in {path}",
     "permission.agent": "Requested by subagent “{name}”",
     "permission.use": "Wants to use “{tool}”",
     "permission.source": "Tool from “{name}”",
