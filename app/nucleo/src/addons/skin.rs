@@ -516,12 +516,19 @@ mod tests {
 
     #[test]
     fn las_que_vienen_con_steerbar_valen() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/apariencias");
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/hyperglass-live");
         let all = super::super::manifest::Manifest::read(&folder).unwrap();
-        assert!(!all.skins.is_empty());
-        let full = all.skins[0].full();
+        assert_eq!(all.skins.len(), 2);
+        let smoke = all.skins.iter().find(|skin| skin.id == "humo").unwrap();
+        assert_eq!(smoke.view()["translations"]["en"]["name"], "HyperGlass · Smoke");
+        assert_ne!(smoke.full()["apps"]["claude"]["brand"], smoke.full()["apps"]["chatgpt"]["brand"]);
+    }
+
+    #[test]
+    fn una_apariencia_solo_para_un_agente_deja_los_demas_como_estan() {
+        let raw: Raw = serde_json::from_value(json!({ "id": "x", "name": "X", "apps": { "claude": { "corner": 15 } } })).unwrap();
+        let full = check(raw, Path::new("no-hay")).unwrap().full();
         assert_eq!((&full["rest"], &full["apps"]["claude"]["corner"]), (&Value::Null, &json!("15px")));
-        assert_eq!(all.skins[0].view()["translations"]["en"]["name"], "One style each");
     }
 
     #[test]

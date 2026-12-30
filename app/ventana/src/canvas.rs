@@ -108,6 +108,8 @@ impl Canvas {
             // Recargarla o imprimirla no es cosa de esta ventana
             .browser_accelerator_keys(false)
             .additional_browser_args(BROWSER_ARGS)
+            // El lienzo conserva su propia clave de sesión mientras está abierto.
+            .incognito(true)
             .on_navigation(move |url| url.origin() == origin)
             .build()
             .map_err(|e| {

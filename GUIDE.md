@@ -113,6 +113,7 @@ Turn on the **Notes** plugin and its icon appears on the bar. Click it to see yo
 - It reads your message at the end of the turn, not halfway through. If it was idle, that takes a few seconds; in Codex, up to 10. Steerbar tells you when it has been read and, if it doesn’t get there, puts it back in the text box.
 - If you’ve stopped Codex, it won’t read messages until you write to it in its own window.
 - Codex permission requests are allowed or denied one at a time: there’s no **Always**. If you have ChatGPT in front of you, or click **Answer in ChatGPT**, it asks you itself. The same goes while it’s controlling the mouse or the keyboard, so that it can’t click your answer itself.
+- If Codex reports that a command will run outside the conversation’s folder, the request shows where it will run. Hover over the folder name to see the full path. Some versions of Codex don’t report this change of folder.
 - If you’ve set ChatGPT to review permission requests on its own, Steerbar stays out of it. Those reviews appear grouped under **Subagents**.
 - Some questions keep it waiting until you answer in its window. Steerbar shows them in full, but you can’t answer those from here.
 - It doesn’t write down its plan unless you turn that on. In **Settings › Agents › ChatGPT**, turn on **See its plan**: Steerbar changes only that ChatGPT setting, and it applies to the conversations you start from then on.
