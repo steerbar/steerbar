@@ -4,7 +4,8 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-use std::{fs, io};
+use std::time::Duration;
+use std::{fs, io, thread};
 
 use serde_json::{Map, Value, json};
 
@@ -20,7 +21,20 @@ const USED: [&str; 2] = ["preferencias.json", "plugins"];
 /// connected. Anyone who used Steerbar before there was a choice had them all, and that stays the same.
 pub fn load(hub: &Hub, dir: &Path, has_window: bool) {
     let file = dir.join(FILE);
-    let saved = fs::read(&file).ok().map(|text| serde_json::from_slice(&text).unwrap_or_default());
+    let mut read = fs::read(&file);
+    // Another program may be holding it, and that rarely lasts
+    for _ in 0..10 {
+        if read.as_ref().err().is_none_or(|e| e.kind() == io::ErrorKind::NotFound) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        read = fs::read(&file);
+    }
+    let saved = match read {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        // There is a choice, even if it's not known: nobody is followed
+        text => Some(text.ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()),
+    };
     let used = !has_window || USED.iter().any(|name| dir.join(name).exists());
     for app in HOUSE {
         hub.set_followed(app, starts_on(app, saved.as_ref(), used, is_linked));
@@ -92,6 +106,37 @@ mod tests {
         let saved = json!({ "claude": false, "chatgpt": true });
         assert_eq!(HOUSE.map(|app| starts_on(app, saved.as_object(), true, linked)), [false, true], "the choice wins");
         assert_eq!(HOUSE.map(|app| starts_on(app, Some(&Map::new()), true, linked)), [false, false], "if it can't be parsed, nothing is read");
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_read_turns_nobody_on() {
+        let dir = std::env::temp_dir().join(format!("steerbar-agentes-ilegible-{}", std::process::id()));
+        // Reading a folder fails, as it does with a file that another program is holding
+        fs::create_dir_all(dir.join(FILE)).unwrap();
+        fs::write(dir.join(USED[0]), "{}").unwrap();
+        let hub = Hub::default();
+        load(&hub, &dir, true);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(all(&hub), json!({ "claude": false, "chatgpt": false }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_choice_that_is_busy_for_a_moment_is_read_afterwards() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("steerbar-agentes-ocupado-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FILE), r#"{"claude":true,"chatgpt":false}"#).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(FILE)).unwrap();
+        let free = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(250));
+            drop(held);
+        });
+        let hub = Hub::default();
+        load(&hub, &dir, true);
+        free.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(all(&hub), json!({ "claude": true, "chatgpt": false }));
     }
 
     #[test]
