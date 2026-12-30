@@ -25,6 +25,11 @@ const MAX_FOLDER: u64 = 512 * 1024 * 1024;
 const MAX_NAME: usize = 40;
 const MAX_LANGUAGES: usize = 100;
 
+pub(super) fn available(id: &str) -> bool {
+    let device = matches!(id, "con" | "prn" | "aux" | "nul") || (id.len() == 4 && (id.starts_with("com") || id.starts_with("lpt")) && id.as_bytes()[3].is_ascii_digit());
+    is_id(id) && !TAKEN.contains(&id) && !device
+}
+
 /// Lo que un plugin o una apariencia dice de sí en otro idioma. La tarjeta pone lo del suyo y, si
 /// falta, lo de siempre.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -59,8 +64,17 @@ struct Raw {
     listens: bool,
     #[serde(default)]
     backdrop: bool,
+    pages: Option<RawPages>,
     #[serde(default)]
     skins: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawPages {
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    color: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -89,7 +103,16 @@ pub struct Manifest {
     pub listens: bool,
     /// Pinta detrás de la tarjeta mientras lleva puesta una apariencia suya
     pub backdrop: bool,
+    /// Tiene páginas: una lista en la tarjeta, y cada una se abre en el lienzo
+    pub pages: Option<Pages>,
     pub skins: Vec<Skin>,
+}
+
+/// El botón de sus páginas en la barra
+#[derive(Clone, Debug)]
+pub struct Pages {
+    pub icon: String,
+    pub color: String,
 }
 
 /// Un agente nuevo en la barra
@@ -128,13 +151,14 @@ impl Manifest {
         if raw.backdrop && raw.skins.is_empty() {
             return Err("Para pintar detrás de la tarjeta le falta una apariencia, en «skins»".into());
         }
-        let runs = raw.agent.is_some() || raw.listens || raw.backdrop;
+        let runs = raw.agent.is_some() || raw.listens || raw.backdrop || raw.pages.is_some();
         if runs && raw.run.first().is_none_or(|program| program.trim().is_empty()) {
             return Err("Le falta decir qué programa abrir, en «run»".into());
         }
-        if raw.agent.is_none() && !raw.listens && raw.skins.is_empty() {
-            return Err("No trae nada: ni un agente, ni apariencias, ni escucha a los demás".into());
+        if raw.agent.is_none() && raw.pages.is_none() && !raw.listens && raw.skins.is_empty() {
+            return Err("No trae nada: ni un agente, ni páginas, ni apariencias, ni escucha a los demás".into());
         }
+        let pages = raw.pages.map(|p| look(folder, &p.icon, &p.color).map(|()| Pages { icon: p.icon, color: p.color })).transpose()?;
         let agent = raw.agent.map(|a| Agent::check(a, folder)).transpose()?;
         let skins = raw.skins.iter().map(|file| skin::read(folder, file)).collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
@@ -149,13 +173,15 @@ impl Manifest {
             agent,
             listens: raw.listens,
             backdrop: raw.backdrop,
+            pages,
             skins,
         })
     }
 
     /// Los archivos suyos que puede pedir la tarjeta. Ningún otro.
     pub fn shows(&self, name: &str) -> bool {
-        self.agent.as_ref().is_some_and(|a| !a.icon.is_empty() && a.icon == name) || self.skins.iter().any(|s| s.images().any(|image| image == name))
+        let icons = [self.agent.as_ref().map(|a| &a.icon), self.pages.as_ref().map(|p| &p.icon)];
+        icons.into_iter().flatten().any(|icon| !icon.is_empty() && icon == name) || self.skins.iter().any(|s| s.images().any(|image| image == name))
     }
 
     /// Lo que se enseña en el panel de plugins
@@ -164,26 +190,33 @@ impl Manifest {
             "id": self.id, "name": self.name, "version": self.version, "author": self.author, "description": self.description, "translations": self.translations, "homepage": self.homepage,
             "run": self.run.join(" "), "agent": self.agent.as_ref().map(|a| json!({ "icon": a.icon, "color": a.color })), "listens": self.listens,
             "can": self.agent.as_ref().map(|a| &a.can), "skins": self.skins.iter().map(Skin::view).collect::<Vec<_>>(), "backdrop": self.backdrop,
+            "pages": self.pages.as_ref().map(|p| json!({ "icon": p.icon, "color": p.color })),
         })
     }
 }
 
 impl Agent {
     fn check(raw: RawAgent, folder: &Path) -> Result<Self, String> {
-        if !raw.icon.is_empty() {
-            image(folder, &raw.icon, MAX_ICON)?;
-        }
-        if !raw.color.is_empty() && !skin::is_color(&raw.color) {
-            return Err(format!("«{}» no es un color. Se escribe como #c098ff", raw.color));
-        }
-        if !raw.color.is_empty() && !skin::is_visible(&raw.color) {
-            return Err(format!("Su color, {}, no se vería sobre la tarjeta: tiene que ser más claro", raw.color));
-        }
+        look(folder, &raw.icon, &raw.color)?;
         if let Some(other) = raw.can.iter().find(|can| !matches!(&***can, "write" | "new" | "ask")) {
             return Err(format!("No sé qué es «{other}» en «can»: puede ser write, new o ask"));
         }
         Ok(Self { icon: raw.icon, color: raw.color, can: raw.can })
     }
+}
+
+/// El dibujo y el color con los que sale en la barra. Los dos se pueden dejar sin decir.
+fn look(folder: &Path, icon: &str, color: &str) -> Result<(), String> {
+    if !icon.is_empty() {
+        image(folder, icon, MAX_ICON)?;
+    }
+    if !color.is_empty() && !skin::is_color(color) {
+        return Err(format!("«{color}» no es un color. Se escribe como #c098ff"));
+    }
+    if !color.is_empty() && !skin::is_visible(color) {
+        return Err(format!("Su color, {color}, no se vería sobre la tarjeta: tiene que ser más claro"));
+    }
+    Ok(())
 }
 
 fn is_id(id: &str) -> bool {
@@ -361,6 +394,8 @@ pub mod tests {
             (with("run", json!([])), "programa"),
             (with("agent", Value::Null), "No trae nada"),
             (with("backdrop", json!(true)), "le falta una apariencia"),
+            (with("pages", json!({ "icon": "no-esta.svg" })), "No encuentro"),
+            (with("pages", json!({ "color": "#101040" })), "más claro"),
             (with("agent", json!({ "color": "red; background: url(x)" })), "color"),
             (with("agent", json!({ "color": "#101040" })), "más claro"),
             (with("agent", json!({ "icon": "../../secreto.svg" })), "su propia carpeta"),
@@ -409,6 +444,26 @@ pub mod tests {
         fs::write(dir.join("icono.svg"), "<svg/>").unwrap();
         let m = Manifest::read(&dir).unwrap();
         assert!(m.shows("icono.svg") && !m.shows(FILE) && !m.shows("../icono.svg") && !m.shows(""));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn puede_traer_solo_paginas_y_entonces_abre_un_programa() {
+        let mut all = basic();
+        all["agent"] = Value::Null;
+        all["pages"] = json!({ "icon": "hoja.svg", "color": "#ffd166" });
+        let dir = folder("paginas", all.clone());
+        fs::write(dir.join("hoja.svg"), "<svg/>").unwrap();
+        let m = Manifest::read(&dir).unwrap();
+        assert!(m.agent.is_none() && m.run.len() == 2 && m.shows("hoja.svg"));
+        assert_eq!(m.view()["pages"], json!({ "icon": "hoja.svg", "color": "#ffd166" }));
+        // Sin nada dentro vale igual, como dicen las guías
+        all["pages"] = json!({});
+        fs::write(dir.join(FILE), all.to_string()).unwrap();
+        assert_eq!(Manifest::read(&dir).unwrap().view()["pages"], json!({ "icon": "", "color": "" }));
+        all["run"] = json!([]);
+        fs::write(dir.join(FILE), all.to_string()).unwrap();
+        assert!(Manifest::read(&dir).unwrap_err().contains("programa"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

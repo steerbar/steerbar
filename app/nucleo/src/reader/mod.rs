@@ -45,6 +45,10 @@ pub fn read_aloud() -> bool {
     asked
 }
 
+fn full() -> f32 {
+    1.0
+}
+
 /// Lo que pide la interfaz
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
@@ -61,6 +65,12 @@ pub enum Wish {
         voice: String,
         #[serde(default)]
         tuned: bool,
+        #[serde(default = "full")]
+        volume: f32,
+    },
+    /// A qué volumen, de 0 a 1. Se nota en el acto.
+    Volume {
+        volume: f32,
     },
     Stop,
 }
@@ -130,16 +140,22 @@ impl Reader {
                 self.remove()?;
                 self.announce(None);
             }
-            Wish::Read { id, text, voice, tuned } => {
+            Wish::Read { id, text, voice, tuned, volume } => {
                 if !install::is_ready(&dir()) {
                     return Err(MISSING.into());
                 }
                 self.lock().reading = Some(id.clone());
-                if let Err(e) = self.order(&json!({ "do": "read", "id": id, "text": text, "voice": voice, "tuned": tuned })) {
+                if let Err(e) = self.order(&json!({ "do": "read", "id": id, "text": text, "voice": voice, "tuned": tuned, "volume": volume })) {
                     self.lock().reading = None;
                     return Err(e);
                 }
                 self.announce(None);
+            }
+            // Si no está abierto no hay nada que bajar: cada lectura trae ya el suyo
+            Wish::Volume { volume } => {
+                if let Some(worker) = &mut self.lock().worker {
+                    let _ = writeln!(worker, "{}", json!({ "do": "volume", "volume": volume }));
+                }
             }
             Wish::Stop => self.stop(),
         }

@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod canvas;
 mod desktop;
 mod frames;
 mod providers;
@@ -24,6 +25,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{include_image, App, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+use canvas::Canvas;
 use desktop::Desktop;
 use key::Key;
 use place::Place;
@@ -59,7 +61,10 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                desktop(window.app_handle(), Desktop::hide);
+                match window.app_handle().try_state::<Canvas>() {
+                    Some(canvas) if window.label() == canvas::LABEL => canvas.ask_to_close(),
+                    _ => desktop(window.app_handle(), Desktop::hide),
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -89,7 +94,7 @@ fn desktop(app: &AppHandle, act: impl FnOnce(&Desktop)) {
 fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
     let server = tauri::async_runtime::block_on(Server::open(0, Some(orders(app.handle().clone()))))?;
     let home: Url = server.url.parse()?;
-    let (idle, captured) = (server.idle(), server.captured());
+    let (idle, captured, cuts) = (server.idle(), server.captured(), server.cuts());
     let origin = home.origin();
     let window = WebviewWindowBuilder::new(app, "hud", WebviewUrl::External(home))
         .title("Steerbar")
@@ -112,6 +117,7 @@ fn start(app: &mut App) -> Result<(), Box<dyn Error>> {
     let page = window.clone();
     let place = Arc::new(Place::new(&window, move |event, detail| tell(&page, event, &detail), captured)?);
     app.manage(place.clone());
+    app.manage(Canvas::new(app.handle().clone(), place.clone(), cuts));
     app.manage(TalkKey::default());
     tray(app)?;
     // La página se queda esperando hasta ahora: en cuanto cargue le pedirá cosas a la ventana
@@ -168,6 +174,8 @@ fn orders(app: AppHandle) -> Shell {
                 let page = app.get_webview_window("hud").ok_or("La ventana aún no está")?;
                 snip::start(place.inner().clone(), move |detail| tell(&page, "cropped", &detail))?;
             }
+            "canvas" => return app.try_state::<Canvas>().ok_or("La ventana aún no está")?.order(&order),
+            "link" => if !place.desktop.browse(order["url"].as_str().unwrap_or_default()) { return Err("No se ha podido abrir el enlace".into()); },
             "agent" => return providers::open(&place.desktop, order["provider"].as_str().unwrap_or_default(), order["window"].as_i64().map(|window| window as isize)).map(|_| json!({})),
             "providers" => return Ok(providers::available(&place.desktop)),
             "preferences" => {

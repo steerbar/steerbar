@@ -12,6 +12,7 @@ A plugin is **a folder with a `steerbar.json` file**. It can bring one of these 
 | **Something that listens** | Finding out what the other agents are doing: write it down, notify you somewhere else, turn on a light | Yes |
 | **Themes** | The card’s colors, fonts, sizes and backgrounds | No |
 | **A backdrop** | Paint behind the card: glass, a scene, anything you like. On Windows | Yes |
+| **Pages** | Texts you read and write beside the card: notes, recipes, a script | Yes |
 
 The program can be written in anything you like. For JavaScript, Python and Rust there’s a kit file that takes care of talking to Steerbar.
 
@@ -19,8 +20,8 @@ The program can be written in anything you like. For JavaScript, Python and Rust
 
 | Folder | What it is |
 | --- | --- |
-| `hermes`, `pi` | The agents that used to be built into the app. They’re programs in Rust |
-| `apariencias` | Mati’s themes: a style for each agent. Made by Steerbar |
+| `hermes` | A Rust agent with a Python client for the local Hermes service |
+| `notas` | Notes that are text files in your Documents folder. Also in Rust |
 | `hyperglass-live` | A backdrop in Rust: glass that refracts whatever is on the screen, with the [RustyFiles](https://github.com/gelenmedya/rustyfiles) engine |
 | `ejemplos/eco` | A complete agent in 40 lines of JavaScript. **It’s the best template to start from** |
 | `ejemplos/diario` | One that listens, in Python: it keeps one file per day with what your agents finish |
@@ -72,6 +73,7 @@ Now open `eco.mjs` and change what it does. Every time you change something, Ste
 | `listens` | `true` if it wants to know what the other agents are doing |
 | `skins` | The files of its themes |
 | `backdrop` | `true` if it paints behind the card while one of its themes is on. Up to version 1.1.0, Steerbar only applies the theme |
+| `pages` | The button for its pages on the bar: `{ "icon": "icono.svg", "color": "#ffd166" }`, like an agent’s. Up to version 1.2.0, Steerbar doesn’t know what it is |
 
 If something is wrong, Steerbar doesn’t open the plugin and says what it is in **Settings › Plugins**.
 
@@ -262,6 +264,73 @@ Your window is on the screen of someone who’s working or playing:
 - **Never left behind.** Remove everything if `pieces` arrives empty, if the input closes or if three seconds go by with no news. The JavaScript and Python kits already tell you about that last one, with an empty `backdrop`.
 - **Idle when it can’t be seen.** While the card is hidden, don’t paint or look at the screen.
 
+## Pages
+
+With `pages`, your plugin has texts that people read and write from Steerbar. The card shows the list and, when you click one, it opens beside the card in a window of its own, with an editor that’s already made: headings, lists, checkboxes, links, code and pictures. **All you do is say which ones there are and save what you get.**
+
+This is a complete plugin, with one file per page. Its `steerbar.json` has `"pages": {}`:
+
+```js
+import fs from 'node:fs'
+import path from 'node:path'
+import { open } from './steerbar.mjs'
+
+const app = await open(), at = id => path.join(app.data, id)
+const ids = () => fs.readdirSync(app.data).filter(id => id.endsWith('.md'))
+const read = id => {
+  const text = fs.readFileSync(at(id), 'utf8')
+  return { id, title: text.split('\n')[0].replace(/^#+ /, ''), text, version: String(fs.statSync(at(id)).mtimeMs) }
+}
+const show = () => app.pages(ids().map(id => ({ ...read(id), text: undefined })), { new: 'New recipe', folder: app.data })
+
+app.on('page', ({ do: what, page, text }) => {
+  const id = page || Date.now() + '.md'
+  if (page && !ids().includes(page)) throw new Error('That one is gone')
+  if (what === 'save') fs.writeFileSync(at(id), text)
+  if (what === 'delete') fs.rmSync(at(id))
+  show()
+  if (what === 'open' || what === 'save') return { page: read(id) }
+})
+show()
+```
+
+The real one, pictures included, is [`notas`](notas).
+
+### Say which ones there are
+
+You give `app.pages` the list, in the order it should appear. Repeating the same one costs nothing.
+
+| Field | What it is |
+| --- | --- |
+| `id` | Its internal name. Required |
+| `title`, `note` | The title and, below it, its first words |
+| `at` | When it changed, in milliseconds |
+| `version` | Something that changes whenever its text does: a date, a hash. If it changes while the page is open, Steerbar asks for it again |
+
+Next to the list go `new`, the label of the button that starts another one, and `folder`, the folder they’re in, if they’re files, so that people can open it. Without them, those buttons don’t appear.
+
+### Do what you’re asked
+
+What needs doing with a page arrives at `page`, one thing at a time:
+
+| `do` | What you get | What you return |
+| --- | --- | --- |
+| `open` | `page`, its `id` | `{ page: { id, title, text, version, at } }` |
+| `save` | `page`, `text` and `version` | The same, and you can leave out `text`. If `page` is empty, it’s a new one |
+| `close` | `page` | Nothing: nobody is writing in it anymore |
+| `delete` | `page` | Nothing. The person has already been asked |
+| `attach` | `mime` and `data`, a picture in base64 | `{ src }`: what the text should call it |
+| `picture` | `src`, one of the pictures the text mentions | `{ mime, data }`, with its bytes |
+
+- **The text is Markdown.** Steerbar saves it on its own, a moment after each pause, and doesn’t change the lines nobody touches.
+- **Don’t overwrite what someone else wrote.** In `save`, `version` is the last one you gave. If yours is a different one by now, save what you get separately, return the `id` of that copy and explain it in `notice`, next to `page`.
+- **The `id` can change when you save.** For example, so that the file is named after the title. Steerbar carries on with the one you return.
+- **If something fails, throw an error.** The person reads its message, and what they’ve written isn’t lost: Steerbar tries again.
+- **Don’t trust `src`.** It comes from the text, and a text can be brought in from anywhere. Only hand over pictures from your own folder, never a network address.
+- A text can take up 2 MB, and a picture, 5 MB. Pictures are png, jpg, gif or webp. Answer within 15 seconds.
+
+In Python they have the same names: `app.pages(pages, new='…', folder='…')` and `@app.on('page')`, which gets a dictionary and returns another. In Rust they’re `app.pages(new, folder, pages)` and, to answer what arrives in `News::Heard`, `app.page(&news["ask"], Ok(json!({ … })))`.
+
 ## In the card’s language
 
 What your plugin reports is read on the card, next to everything else. `app.language` tells you which language the card is in: the one the person has chosen in **Settings** or, if it’s set to automatic, the one Windows uses. The plugin’s own name and description are translated separately, in `translations`, inside `steerbar.json`.
@@ -317,6 +386,8 @@ What your program says:
 | `{"type":"image","session":"1","id":"i1","mime":"image/png","tool":"…","data":"…"}` | A screenshot, in base64 |
 | `{"type":"usage","limits":[…]}` | How much of the account has been used |
 | `{"type":"backdrop","ready":true,"captured":true}` | Whether what you paint behind the card can be seen yet, and whether it shows up in screenshots. One for each `backdrop` you get. If you can’t paint while the card shows up in screenshots, say no to both: the card explains it |
+| `{"type":"pages","new":"…","folder":"…","pages":[{"id":"…","title":"…","note":"…","at":0,"version":"…"}]}` | The pages it has, all of them every time something changes |
+| `{"type":"page","ask":1,"page":{…}}` | What it was asked about one of them, with the same `ask`. Always answer, even if there’s nothing to say: `{"type":"page","ask":1}`. If it couldn’t be done, `error` |
 
 What Steerbar says to it:
 
@@ -329,6 +400,7 @@ What Steerbar says to it:
 | `{"type":"answer","session":"1","request":"p1","answer":{…}}` | The answer to what it asked for. It confirms with `closed` |
 | `now`, `session`, `text`, `gone`, `request`, `closed` | What the others are doing, if it listens. `now` brings the current state; the others, each change |
 | `{"type":"backdrop","hwnd":1,"pid":1,"skin":"…","captured":true,"pieces":[…]}` | Where the card is, if it paints behind it. With `hwnd` at zero and no `pieces`, it has to remove everything |
+| `{"type":"page","ask":1,"do":"save","page":"…","text":"…","version":"…"}` | What to do with a page, if it has any. It answers with `page` |
 
 New kinds of lines may arrive over time. **Skip the ones you don’t know.**
 
@@ -339,6 +411,6 @@ node plugins/montar.mjs              builds them and leaves them in plugins/list
 node plugins/montar.mjs --instalar   and also puts them in the Steerbar on this computer
 ```
 
-**Add**, in **Settings › Plugins**, downloads the ones in the published release and checks the file byte by byte. When you publish new ones, change `PACK`, `SIZE` and `SHA256` in `app/nucleo/src/addons/store.rs` to match.
+**Add plugin** and **Check for updates** in **Settings › Plugins** use Steerbar’s signed catalog. Each entry specifies the plugin version, required API and download hash. For updates, keep the same `id`, increase the three-part version in `steerbar.json` and store user data outside the program folder in `data`. Third-party plugins can still be installed manually.
 
 The tests: `cargo test` in this folder.

@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead};
 use std::path::Path;
 use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -37,6 +38,7 @@ const LIFT: f64 = 5.0;
 #[serde(tag = "do", rename_all = "lowercase")]
 enum Order {
     Read(Job),
+    Volume { volume: f32 },
     Stop,
 }
 
@@ -49,6 +51,7 @@ struct Job {
     /// Con el efecto Núcleo
     #[serde(default)]
     tuned: bool,
+    volume: f32,
 }
 
 /// Lo que comparten las órdenes, quien prepara la voz y el altavoz
@@ -56,6 +59,8 @@ struct Job {
 struct Desk {
     inner: Mutex<Inner>,
     news: Condvar,
+    /// Lo que se multiplica cada muestra, en bits
+    gain: AtomicU32,
 }
 
 #[derive(Default)]
@@ -75,6 +80,11 @@ struct Inner {
 impl Desk {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// El oído no va en línea recta: al cuadrado, la mitad de la barra suena más o menos a la mitad
+    fn set_volume(&self, volume: f32) {
+        self.gain.store(volume.clamp(0.0, 1.0).powi(2).to_bits(), Ordering::Relaxed);
     }
 
     /// Deja lo que hubiera y, si se pide, empieza con otra cosa
@@ -128,7 +138,7 @@ impl Desk {
                 say(json!({ "type": "mouth", "shape": now.name() }));
             }
         };
-        speaker::play(on, fill, heard)
+        speaker::play(on, || f32::from_bits(self.gain.load(Ordering::Relaxed)), fill, heard)
     }
 }
 
@@ -142,7 +152,11 @@ pub fn run(dir: &Path) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             match serde_json::from_str(&line) {
-                Ok(Order::Read(job)) => orders.turn_to(Some(job)),
+                Ok(Order::Read(job)) => {
+                    orders.set_volume(job.volume);
+                    orders.turn_to(Some(job));
+                }
+                Ok(Order::Volume { volume }) => orders.set_volume(volume),
                 Ok(Order::Stop) => orders.turn_to(None),
                 Err(_) => {}
             }

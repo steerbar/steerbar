@@ -1,6 +1,6 @@
 //! La base de datos de un perfil: qué conversaciones están en marcha y qué se ha dicho en ellas
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -37,8 +37,17 @@ pub fn stamp(path: &Path) -> Vec<u8> {
 
 pub struct Base(Connection);
 
+pub struct Conversation {
+    pub id: String,
+    pub local: bool,
+    pub state: Value,
+    pub said: String,
+}
+
 pub struct Session {
     pub id: String,
+    pub owner: String,
+    pub local: bool,
     pub title: String,
     pub model: String,
     pub cwd: String,
@@ -78,46 +87,64 @@ impl Base {
     }
 
     /// Las conversaciones que hay que enseñar, y hasta cuándo vale la respuesta si no cambia nada
-    pub fn open_sessions(&self, now: f64) -> rusqlite::Result<(Vec<(String, Value, String)>, f64)> {
+    pub fn open_sessions(&self, now: f64) -> rusqlite::Result<(Vec<Conversation>, f64)> {
         let leases = self.leases(now)?;
         let until = leases.values().copied().fold(f64::INFINITY, f64::min);
         let all = self.sessions(&leases, now)?;
-        let told = all.iter().map(|session| {
+        // Al comprimir, la fila nueva guarda los mensajes, pero el servicio sigue dirigiendo la original.
+        let mut seen = HashSet::new();
+        let told = all.iter().filter(|s| seen.insert(&s.owner)).map(|session| {
             let lines = self.lines(&session.id)?;
             let (state, said) = story::tell(session, &lines);
-            Ok((session.id.clone(), state, said))
+            Ok(Conversation { id: session.owner.clone(), local: session.local, state, said })
         });
         Ok((told.collect::<rusqlite::Result<_>>()?, until))
     }
 
     /// Los turnos en marcha
     fn leases(&self, now: f64) -> rusqlite::Result<HashMap<String, f64>> {
-        let known: bool = self.0.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'session_turn_leases'", [], |row| row.get(0))?;
-        if !known {
-            return Ok(HashMap::new());
+        let mut live = HashMap::new();
+        let leases = self.columns("session_turn_leases")?;
+        if leases("conversation_id") != "NULL" && leases("expires_at") != "NULL" {
+            let mut query = self.0.prepare("SELECT conversation_id, expires_at FROM session_turn_leases WHERE expires_at > ?")?;
+            for row in query.query_map([now], |row| Ok((text(row, 0), number(row, 1))))? {
+                let (id, until) = row?;
+                live.insert(id, until);
+            }
         }
-        self.0.prepare("SELECT conversation_id, expires_at FROM session_turn_leases WHERE expires_at > ?")?.query_map([now], |row| Ok((text(row, 0), number(row, 1))))?.collect()
+        // El servicio anota el turno antes de reservarlo. En la cola aún no está trabajando.
+        let admissions = self.columns("session_admissions")?;
+        if admissions("target_session_id") != "NULL" && admissions("status") != "NULL" {
+            let mut query = self.0.prepare("SELECT DISTINCT target_session_id FROM session_admissions WHERE status = 'started'")?;
+            for id in query.query_map([], |row| Ok(text(row, 0)))? {
+                live.entry(id?).or_insert(now + 60.0);
+            }
+        }
+        Ok(live)
     }
 
     fn sessions(&self, leases: &HashMap<String, f64>, now: f64) -> rusqlite::Result<Vec<Session>> {
         let c = self.columns("sessions")?;
         let (last, started) = (c("last_activity_at"), c("started_at"));
         let sql = format!(
-            "SELECT id, {title}, {model}, {cwd}, COALESCE({last}, {started}, 0) AS last, {ended}, {pinned} FROM sessions
+            "SELECT id, {title}, {model}, {cwd}, COALESCE({last}, {started}, 0) AS last, {ended}, {pinned}, {source}, {chat} FROM sessions
              WHERE COALESCE({hidden}, 0) = 0 AND COALESCE({archived}, 0) = 0 AND COALESCE({source}, '') <> 'cron'
-               AND (COALESCE({pinned}, 0) <> 0 OR CAST(COALESCE({last}, {started}, 0) AS REAL) > ?1 OR id IN (SELECT value FROM json_each(?2)))
+               AND (COALESCE({pinned}, 0) <> 0 OR CAST(COALESCE({last}, {started}, 0) AS REAL) > ?1 OR id IN (SELECT value FROM json_each(?2)) OR {chat} IN (SELECT value FROM json_each(?2)))
              ORDER BY last DESC LIMIT ?3",
-            title = c("title"), model = c("model"), cwd = c("cwd"), ended = c("ended_at"), pinned = c("pinned"), hidden = c("hidden"), archived = c("archived"), source = c("source"),
+            title = c("title"), model = c("model"), cwd = c("cwd"), ended = c("ended_at"), pinned = c("pinned"), hidden = c("hidden"), archived = c("archived"), source = c("source"), chat = c("chat_id"),
         );
         let live = Value::from(leases.keys().cloned().collect::<Vec<_>>()).to_string();
         let mut query = self.0.prepare(&sql)?;
         let all = query.query_map(params![now - RECENT, live, MAX_SESSIONS as i64], |row| {
             let id = text(row, 0);
             let (ended, pinned) = (number(row, 5), number(row, 6) != 0.0);
-            let lease = leases.get(&id).copied();
+            let (source, chat) = (text(row, 7), text(row, 8));
+            let local = matches!(source.as_str(), "desktop" | "local" | "gui" | "cli" | "tui" | "acp" | "oneshot" | "tool");
+            let owner = if local && chat.starts_with("local-") { chat } else { id.clone() };
+            let lease = leases.get(&owner).or_else(|| leases.get(&id)).copied();
             // Una terminada deja de salir, menos si está fijada o la han retomado
             let shown = pinned || lease.is_some() || ended == 0.0 || ended > now;
-            Ok(shown.then(|| Session { id, title: text(row, 1), model: text(row, 2), cwd: text(row, 3), last: number(row, 4), lease }))
+            Ok(shown.then(|| Session { id, owner, local, title: text(row, 1), model: text(row, 2), cwd: text(row, 3), last: number(row, 4), lease }))
         })?;
         all.filter_map(Result::transpose).collect()
     }
@@ -182,7 +209,7 @@ pub mod tests {
         }
 
         fn ids(&self) -> Vec<String> {
-            self.open_sessions(NOW).unwrap().0.into_iter().map(|(id, ..)| id).collect()
+            self.open_sessions(NOW).unwrap().0.into_iter().map(|s| s.id).collect()
         }
     }
 
@@ -202,14 +229,46 @@ pub mod tests {
     }
 
     #[test]
+    fn los_canales_de_mensajeria_se_ven_pero_no_reciben_texto_del_plugin() {
+        let db = base();
+        for source in ["gui", "desktop", "local", "cli", "acp", "telegram", ""] {
+            db.session(source, NOW, &format!("source = '{source}'"));
+        }
+        let (open, _) = db.open_sessions(NOW).unwrap();
+        assert_eq!(open.len(), 7);
+        for chat in open {
+            assert_eq!(chat.local, !matches!(chat.id.as_str(), "telegram" | ""));
+        }
+    }
+
+    #[test]
+    fn el_servicio_puede_empezar_sin_reserva_y_la_continuacion_conserva_el_destino() {
+        let db = base();
+        db.session("local-uno", NOW - 60.0, "ended_at = 1799999990");
+        db.session("tramo", NOW, "");
+        db.0.execute_batch("ALTER TABLE sessions ADD COLUMN chat_id TEXT;
+            UPDATE sessions SET chat_id = 'local-uno', source = 'local';
+            CREATE TABLE session_admissions(target_session_id TEXT, status TEXT);
+            INSERT INTO session_admissions VALUES('local-uno','started');").unwrap();
+        db.say("tramo", NOW, "user", "Sigue", "");
+        let (open, _) = db.open_sessions(NOW).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, "local-uno");
+        assert_eq!(open[0].state["status"], "busy");
+        assert_eq!(open[0].state["turn"]["id"], "1");
+        db.0.execute_batch("UPDATE session_admissions SET status='terminal'").unwrap();
+        assert_eq!(db.open_sessions(NOW).unwrap().0[0].state["status"], "idle");
+    }
+
+    #[test]
     fn un_turno_acaba_tambien_porque_pasa_su_hora() {
         let base = base();
         base.session("s1", NOW, "");
         base.lease("s1", NOW + 30.0);
         base.lease("otra", NOW - 1.0);
         let (open, until) = base.open_sessions(NOW).unwrap();
-        assert_eq!((&open[0].1["status"], until), (&"busy".into(), NOW + 30.0));
-        assert_eq!(base.open_sessions(NOW + 31.0).unwrap().0[0].1["status"], "idle");
+        assert_eq!((&open[0].state["status"], until), (&"busy".into(), NOW + 30.0));
+        assert_eq!(base.open_sessions(NOW + 31.0).unwrap().0[0].state["status"], "idle");
     }
 
     #[test]
@@ -222,7 +281,7 @@ pub mod tests {
              INSERT INTO messages VALUES(1, 's1', 'user', 'Hola', NULL, NULL, 1799999001);",
         ).unwrap();
         let (open, _) = Base(db).open_sessions(NOW).unwrap();
-        assert_eq!(open[0].1["name"], "Antigua");
+        assert_eq!(open[0].state["name"], "Antigua");
     }
 
     #[test]
@@ -240,7 +299,7 @@ pub mod tests {
             base.say("s1", NOW - 800.0 + n as f64, "assistant", "sigo", "");
         }
         let (open, _) = base.open_sessions(NOW).unwrap();
-        assert_eq!(open[0].1["turn"]["at"], (NOW as i64 - 900) * 1000);
+        assert_eq!(open[0].state["turn"]["at"], (NOW as i64 - 900) * 1000);
     }
 
     #[test]

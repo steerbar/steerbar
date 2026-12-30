@@ -1,14 +1,42 @@
 //! Recorte puntual. La capa de selección no lee la pantalla. Solo al soltar
-//! se copia el rectángulo elegido. La interfaz solo recibe una miniatura.
+//! se copia el rectángulo elegido: desde la tarjeta va al portapapeles, y la interfaz solo recibe una
+//! miniatura; desde el lienzo va entero a la nota, y el portapapeles se queda como estaba.
 use crate::place::Place;
 use serde_json::Value;
 use std::sync::Arc;
 
 #[cfg(windows)]
-pub use win::start;
+pub use win::{start, take};
 #[cfg(not(windows))]
 pub fn start(_: Arc<Place>, _: impl FnOnce(Value) + Send + 'static) -> Result<(), String> {
     Err("El recorte está disponible en Windows.".into())
+}
+#[cfg(not(windows))]
+pub fn take(_: &Arc<Place>) -> Result<Option<Vec<u8>>, String> {
+    Err("El recorte está disponible en Windows.".into())
+}
+
+/// Un `.bmp`, que es lo que ya da Windows y lo que entiende la página. Ella lo comprime.
+fn bitmap(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
+    const HEAD: u32 = 14 + 40;
+    let mut file = Vec::with_capacity(HEAD as usize + pixels.len());
+    file.extend(b"BM");
+    file.extend((HEAD + pixels.len() as u32).to_le_bytes());
+    file.extend([0; 4]);
+    file.extend(HEAD.to_le_bytes());
+    file.extend(40u32.to_le_bytes());
+    file.extend(width.to_le_bytes());
+    file.extend(height.to_le_bytes());
+    file.extend(1u16.to_le_bytes());
+    file.extend(24u16.to_le_bytes());
+    file.extend([0; 24]);
+    file.extend(pixels);
+    file
+}
+
+/// Lo que mide cada fila de un `.bmp` de 24 bits: siempre acaba en múltiplo de cuatro
+fn stride(width: i32) -> usize {
+    (width as usize * 3).next_multiple_of(4)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,17 +88,51 @@ mod win {
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+    /// Dónde va lo recortado
+    #[derive(Clone, Copy, PartialEq)]
+    enum To {
+        Clipboard,
+        Page,
+    }
+
+    enum Cut {
+        Cancelled,
+        Copied(Value),
+        Taken(Vec<u8>),
+    }
+
     pub fn start(place: Arc<Place>, done: impl FnOnce(Value) + Send + 'static) -> Result<(), String> {
         if ACTIVE.swap(true, Ordering::SeqCst) {
             return Err("Ya hay un recorte en curso.".into());
         }
         let requested = Instant::now();
         thread::spawn(move || {
-            let result = select(&place, requested);
+            let result = select(&place, requested, To::Clipboard);
             ACTIVE.store(false, Ordering::SeqCst);
-            done(result.unwrap_or_else(|reason| json!({"error":reason})));
+            done(match result {
+                Ok(Cut::Copied(detail)) => detail,
+                Ok(_) => json!({"cancelled":true}),
+                Err(reason) => json!({"error":reason}),
+            });
         });
         Ok(())
+    }
+
+    /// Espera a que la persona elija y devuelve la zona entera. Nada, si al final no ha querido.
+    pub fn take(place: &Arc<Place>) -> Result<Option<Vec<u8>>, String> {
+        if ACTIVE.swap(true, Ordering::SeqCst) {
+            return Err("Ya hay un recorte en curso.".into());
+        }
+        let place = place.clone();
+        // En un hilo suyo: la capa de selección tiene su propia cola de mensajes
+        let result = thread::spawn(move || select(&place, Instant::now(), To::Page)).join();
+        ACTIVE.store(false, Ordering::SeqCst);
+        match result {
+            Ok(Ok(Cut::Taken(picture))) => Ok(Some(picture)),
+            Ok(Ok(_)) => Ok(None),
+            Ok(Err(reason)) => Err(reason.into()),
+            Err(_) => Err("No se pudo preparar el recorte.".into()),
+        }
     }
 
     struct Curtain(HWND);
@@ -143,8 +205,7 @@ mod win {
         assert_eq!(hit, HTCLIENT as isize);
     }
 
-    fn select(place: &Place, requested: Instant) -> Result<Value, &'static str> {
-        let cancelled = || Ok(json!({"cancelled":true}));
+    fn select(place: &Place, requested: Instant, to: To) -> Result<Cut, &'static str> {
         unsafe {
             let screen = Region {
                 x: GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -207,25 +268,27 @@ mod win {
                 SetForegroundWindow(previous);
             }
             let Some(rect) = selected else {
-                return cancelled();
+                return Ok(Cut::Cancelled);
             };
             if rect.w < 2 || rect.h < 2 {
-                return cancelled();
+                return Ok(Cut::Cancelled);
             }
             let thumb = rect.preview().ok_or("Selecciona una zona más pequeña.")?;
             let copied = place.unseen(|| {
                 DwmFlush();
-                copy(hwnd, rect, thumb, released)
+                copy(hwnd, rect, thumb, released, to)
             });
             drop(curtain);
-            copied.map(|mut detail| {
-                detail["readyMs"] = ready_ms.into();
-                detail
+            copied.map(|mut cut| {
+                if let Cut::Copied(detail) = &mut cut {
+                    detail["readyMs"] = ready_ms.into();
+                }
+                cut
             })
         }
     }
 
-    fn copy(owner: HWND, r: Region, (w, h): (i32, i32), released: Instant) -> Result<Value, &'static str> {
+    fn copy(owner: HWND, r: Region, (w, h): (i32, i32), released: Instant, to: To) -> Result<Cut, &'static str> {
         unsafe {
             let display = GetDC(null_mut());
             if display.is_null() {
@@ -245,14 +308,20 @@ mod win {
             let previous = SelectObject(dc, bitmap);
             let valid = !previous.is_null() && BitBlt(dc, 0, 0, r.w, r.h, display, r.x, r.y, SRCCOPY | CAPTUREBLT) != 0;
             ReleaseDC(null_mut(), display);
-            let preview = if valid { thumbnail(dc, r, w, h) } else { Vec::new() };
+            let preview = if valid && to == To::Clipboard { thumbnail(dc, r, w, h) } else { Vec::new() };
             if !previous.is_null() {
                 SelectObject(dc, previous);
             }
+            // Los píxeles solo se pueden leer cuando ya no está puesto en ningún sitio
+            let whole = if valid && to == To::Page { pixels(dc, bitmap, r) } else { None };
             DeleteDC(dc);
-            if !valid {
+            if !valid || (to == To::Page && whole.is_none()) {
                 DeleteObject(bitmap);
                 return Err("No se pudo copiar la zona elegida.");
+            }
+            if let Some(pixels) = whole {
+                DeleteObject(bitmap);
+                return Ok(Cut::Taken(super::bitmap(r.w, r.h, &pixels)));
             }
             // Solo se cambia el portapapeles después de capturar una zona válida.
             for _ in 0..6 {
@@ -262,7 +331,7 @@ mod win {
                     if ok {
                         // La propiedad del bitmap se transfirió al sistema.
                         let copy_ms = released.elapsed().as_millis() as u64;
-                        return Ok(json!({"w":w, "h":h, "width":r.w, "height":r.h, "pixels":preview, "copyMs":copy_ms}));
+                        return Ok(Cut::Copied(json!({"w":w, "h":h, "width":r.w, "height":r.h, "pixels":preview, "copyMs":copy_ms})));
                     }
                     break;
                 }
@@ -271,6 +340,43 @@ mod win {
             DeleteObject(bitmap);
             Err("El portapapeles está ocupado. Vuelve a intentarlo.")
         }
+    }
+
+    /// La zona entera, de abajo arriba y a 24 bits, como va en un `.bmp`
+    fn pixels(dc: HDC, bitmap: HBITMAP, r: Region) -> Option<Vec<u8>> {
+        let mut info = BITMAPINFO::default();
+        let header = &mut info.bmiHeader;
+        header.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        header.biWidth = r.w;
+        header.biHeight = r.h;
+        header.biPlanes = 1;
+        header.biBitCount = 24;
+        let mut pixels = vec![0u8; super::stride(r.w) * r.h as usize];
+        let read = unsafe { GetDIBits(dc, bitmap, 0, r.h as u32, pixels.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS) };
+        (read == r.h).then_some(pixels)
+    }
+
+    #[test]
+    fn la_zona_recortada_sale_con_sus_colores_y_del_derecho() {
+        // Un dibujo en memoria: la prueba no lee la pantalla ni toca el portapapeles
+        let r = Region { x: 0, y: 0, w: 5, h: 3 };
+        let pixels = unsafe {
+            let display = GetDC(null_mut());
+            let (dc, bitmap) = (CreateCompatibleDC(display), CreateCompatibleBitmap(display, r.w, r.h));
+            let previous = SelectObject(dc, bitmap);
+            for (x, y, color) in [(0, 0, 0x0000ff), (4, 2, 0xff8000)] {
+                SetPixel(dc, x, y, color);
+            }
+            SelectObject(dc, previous);
+            let pixels = pixels(dc, bitmap, r).unwrap();
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), display);
+            pixels
+        };
+        assert_eq!(pixels.len(), 16 * 3);
+        // Arriba a la izquierda, rojo; abajo a la derecha, un azul. En el archivo van azul, verde y rojo.
+        assert_eq!((&pixels[32..35], &pixels[12..15]), (&[0, 0, 255][..], &[255, 128, 0][..]));
     }
 
     fn thumbnail(dc: HDC, r: Region, w: i32, h: i32) -> Vec<u32> {
@@ -325,6 +431,14 @@ mod tests {
         );
         assert_eq!(r, Region::between((-1200, 420), (35, -80)));
         assert_eq!(r.preview(), Some((256, 104)));
+    }
+    #[test]
+    fn un_bmp_dice_lo_que_mide_y_donde_empieza() {
+        assert_eq!([stride(1), stride(4), stride(5)], [4, 12, 16]);
+        let file = bitmap(5, 1, &[7; 16]);
+        let at = |n: usize| u32::from_le_bytes(file[n..n + 4].try_into().unwrap());
+        assert_eq!((&file[..2], at(2), at(10), at(18), at(22), file.len()), (&b"BM"[..], 70, 54, 5, 1, 70));
+        assert_eq!((file[26], file[28], &file[54..]), (1, 24, &[7; 16][..]));
     }
     #[test]
     fn descarta_clics_y_limita_la_miniatura() {

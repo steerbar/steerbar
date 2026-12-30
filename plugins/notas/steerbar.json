@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "notas",
+  "name": "Notas",
+  "version": "1.0.0",
+  "author": "Steerbar",
+  "description": "Notas con listas, casillas, enlaces y capturas. Cada una es un archivo de texto en tu carpeta de Documentos.",
+  "translations": { "en": { "name": "Notes", "description": "Notes with lists, checkboxes, links and screenshots. Each one is a text file in your Documents folder." } },
+  "homepage": "https://steer.bar",
+  "run": ["notas"],
+  "pages": { "icon": "icono.svg", "color": "#ffe08a" }
+}

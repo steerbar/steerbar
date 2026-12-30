@@ -1,11 +1,13 @@
 //! Los plugins: lo que se le añade a Steerbar sin tocar Steerbar. Cada uno es una carpeta dentro de
-//! `plugins` con su `steerbar.json`, y puede traer un agente nuevo, apariencias o un programa que
-//! escucha lo que hacen los demás.
+//! `plugins` con su `steerbar.json`, y puede traer un agente nuevo, páginas que se abren en el lienzo,
+//! apariencias o un programa que escucha lo que hacen los demás.
 //!
 //! Un programa de un plugin hace lo mismo que cualquier otro del ordenador. Por eso uno nuevo sale
 //! apagado, solo lo enciende la persona, y si su carpeta cambia después hay que darlo por bueno otra vez.
 
+mod catalog;
 mod manifest;
+mod page;
 mod process;
 mod runner;
 mod session;
@@ -24,6 +26,7 @@ use serde_json::{Value, json};
 use crate::hub::Hub;
 use crate::note;
 use manifest::Manifest;
+pub use page::Order as PageOrder;
 use runner::{Health, Painted, Run, Spec};
 
 /// Lo que se recuerda de una vez para otra
@@ -49,6 +52,7 @@ type Prints = HashMap<PathBuf, (String, String)>;
 
 #[derive(Default)]
 struct Shelf {
+    catalog: catalog::Catalog,
     /// Por su `id` o, si no se entiende, por el nombre de su carpeta
     found: BTreeMap<String, Found>,
     runs: HashMap<String, (String, Run)>,
@@ -63,6 +67,8 @@ pub struct Addons {
     /// Donde Steerbar guarda lo suyo
     home: PathBuf,
     shelf: Mutex<Shelf>,
+    /// Una sustitución y un encendido no pueden cruzarse mientras se cierra el programa.
+    changes: Mutex<()>,
     /// Para que dos cambios seguidos no le lleguen a la tarjeta del revés
     telling: Mutex<()>,
     /// En qué idioma está la tarjeta. Lo que cuentan los plugins se lee en ella.
@@ -75,7 +81,7 @@ pub struct Wish {
     action: String,
     #[serde(default)]
     id: String,
-    /// La huella que tenía al enseñarlo: se enciende lo que la persona ha visto, y no lo que haya ahora
+    /// La huella vista en la tarjeta, de la carpeta para encender o del destino para descargar.
     print: Option<String>,
 }
 
@@ -117,16 +123,36 @@ impl Addons {
     pub fn new(hub: Arc<Hub>, home: PathBuf) -> Arc<Self> {
         // Sin ventana que diga otra cosa, la tarjeta sale en español
         let language = Arc::new(Mutex::new("es".to_owned()));
-        Arc::new_cyclic(|me| Self { hub, home, shelf: Mutex::default(), telling: Mutex::default(), language, me: me.clone() })
+        Arc::new_cyclic(|me| Self { hub, home, shelf: Mutex::default(), changes: Mutex::default(), telling: Mutex::default(), language, me: me.clone() })
     }
 
-    /// Se lo dice a los que ya están abiertos. Los demás lo sabrán al abrirse.
-    pub fn set_language(&self, language: &str) {
+    /// Se lo dice a los que ya están abiertos. Los demás lo sabrán al abrirse. Devuelve si es otro.
+    pub fn set_language(&self, language: &str) -> bool {
         let shelf = self.lock();
         let before = std::mem::replace(&mut *self.language.lock().unwrap_or_else(|e| e.into_inner()), language.to_owned());
         if before != language {
             shelf.runs.values().for_each(|(_, run)| run.set_language(language));
         }
+        before != language
+    }
+
+    pub fn language(&self) -> String {
+        self.language.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Las listas de páginas de los que están en marcha
+    pub fn pages(&self) -> Value {
+        self.lock().runs.values().filter_map(|(_, run)| run.pages()).collect()
+    }
+
+    /// El lienzo le pide a un plugin algo de una página suya, y se espera a que conteste
+    pub fn page(&self, id: &str, order: &PageOrder) -> Result<Value, String> {
+        let answer = {
+            let shelf = self.lock();
+            let (_, run) = shelf.runs.get(id).ok_or("Ese plugin está apagado")?;
+            run.page(order)
+        };
+        answer()
     }
 
     /// Dónde se ponen los plugins
@@ -158,6 +184,7 @@ impl Addons {
     pub fn start(&self) {
         let _ = fs::create_dir_all(self.folder());
         let mut shelf = self.lock();
+        shelf.catalog = catalog::Catalog::load(&self.home);
         shelf.saved = fs::read(self.home.join(FILE)).ok().and_then(|file| serde_json::from_slice(&file).ok()).unwrap_or_default();
         self.scan(&mut shelf, true);
         // Los que se encendieron con la huella de antes y siguen igual no tienen que darse por buenos otra vez
@@ -184,9 +211,15 @@ impl Addons {
     /// Lo que la persona pide desde la tarjeta
     pub fn wish(&self, wish: &Wish) -> Result<Value, String> {
         let id = &*wish.id;
+        let _turn = matches!(&*wish.action, "on" | "off" | "remove").then(|| self.changes.lock().unwrap_or_else(|e| e.into_inner()));
         match &*wish.action {
             "list" => self.scan(&mut self.lock(), false),
-            "folder" => show(&self.folder()),
+            "folder" if id.is_empty() => show(&self.folder()),
+            // La de sus páginas, que dice él dónde está
+            "folder" => {
+                let folder = self.lock().runs.get(id).and_then(|(_, run)| Some(PathBuf::from(run.pages()?["folder"].as_str()?)));
+                show(&folder.filter(|folder| folder.is_absolute() && folder.is_dir()).ok_or("No encuentro la carpeta donde las guarda")?);
+            }
             "on" => self.turn_on(id, wish.print.as_deref())?,
             "off" => {
                 let run = {
@@ -200,11 +233,14 @@ impl Addons {
                 }
                 note(&format!("Plugin {id} apagado"));
             }
-            "add" => {
-                store::add(id, &self.folder())?;
-                self.scan(&mut self.lock(), false);
+            "add" | "update" => {
+                let done = self.install(id, wish.print.as_deref(), wish.action == "update");
+                self.tell();
+                done?;
                 note(&format!("Plugin {id} puesto"));
+                return Ok(self.state());
             }
+            "catalog" => catalog::Catalog::refresh(self)?,
             "remove" => {
                 let done = self.remove(id);
                 self.tell();
@@ -300,6 +336,7 @@ impl Addons {
             can: m.agent.as_ref().map(|a| a.can.clone()).unwrap_or_default(),
             listens: m.listens,
             backdrop: m.backdrop,
+            pages: m.pages.is_some(),
             language: self.language.clone(),
         };
         let me = self.me.clone();
@@ -342,7 +379,7 @@ impl Addons {
         }).collect();
         let all: Vec<Value> = shelf.found.iter().map(|(id, found)| shelf.view(id, found)).collect();
         // The ones made by Steerbar that aren't here yet
-        let offers = store::offers(|id| shelf.found.contains_key(id));
+        let offers = shelf.catalog.offers(|id| shelf.found.contains_key(id));
         json!({ "agents": agents, "all": all, "skin": shelf.skin(&shelf.saved.skin), "chosen": shelf.saved.skin, "offers": offers })
     }
 
@@ -445,6 +482,9 @@ impl Shelf {
             Err(why) => return json!({ "id": id, "name": id.trim_start_matches('.'), "state": "wrong", "problem": why, "on": false, "skins": [] }),
         };
         let mut view = m.view();
+        if let Some(new) = self.catalog.find(id).filter(|p| p.can_update(found)) {
+            view["update"] = json!({ "version": new.version, "print": new.print });
+        }
         let on = self.saved.on.get(id);
         let run = self.runs.get(id);
         let (state, problem) = match run.map(|(_, run)| run.health()) {

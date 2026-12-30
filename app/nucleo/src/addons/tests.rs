@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::Shell;
+use crate::canvas::Canvas;
 use crate::reader::Reader;
 use crate::voice::Voice;
 use crate::web::App;
@@ -29,7 +30,7 @@ fn plugin_de_mentira() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    if !is("eco") && !is("oye") && !is("idiomas") && !is("fondo") && !is("mudo") && !is("sin-prisa") && !is("no-sale") {
+    if !is("eco") && !is("oye") && !is("idiomas") && !is("fondo") && !is("mudo") && !is("sin-prisa") && !is("no-sale") && !is("paginas") {
         return;
     }
     let (mut data, mut said) = (PathBuf::new(), None::<Instant>);
@@ -63,6 +64,18 @@ fn plugin_de_mentira() {
                 say(json!({ "type": "session", "id": "1", "set": { "title": format!("{} {} {}", count + 1, news["type"].as_str().unwrap(), news["language"].as_str().unwrap()), "model": std::process::id().to_string() } }));
             }
             "message" if is("idiomas") => std::process::exit(3),
+            "hello" if is("paginas") => {
+                // Dos veces lo mismo: a la tarjeta solo le llega una
+                for _ in 0..2 {
+                    say(json!({ "type": "pages", "new": "Nueva", "folder": news["data"], "pages": [{ "id": "a.md", "title": "Compra" }] }));
+                }
+            }
+            "page" if is("paginas") => match news["do"].as_str().unwrap() {
+                "open" => say(json!({ "type": "page", "ask": news["ask"], "page": { "id": news["page"], "text": "- pan" }, "de-mas": true })),
+                "save" => say(json!({ "type": "page", "ask": news["ask"], "error": "El disco está lleno" })),
+                "delete" => std::process::exit(3),
+                _ => {}
+            },
             "hello" if is("eco") => {
                 say(json!({ "type": "session", "id": "1", "set": { "app": "claude", "name": "Primera", "status": "busy" }, "said": format!("api {}", news["api"]) }));
                 say(json!({ "type": "ask", "session": "1", "id": "p1", "request": { "kind": "permission", "tool": "Bash", "input": { "command": "ls" } } }));
@@ -449,7 +462,7 @@ fn el_idioma_lo_dice_la_ventana_al_dar_o_guardar_las_preferencias() {
         (Some("preferences"), Some(chosen)) => Ok(json!({ "value": order["value"], "systemLanguage": "en", "language": chosen })),
         _ => Ok(json!({})),
     });
-    let app = App { hub: p.hub.clone(), addons: p.addons.clone(), voice: Voice::new(|_| {}), reader: Reader::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
+    let app = App { hub: p.hub.clone(), addons: p.addons.clone(), voice: Voice::new(|_| {}), reader: Reader::new(|_| {}), canvas: Canvas::new(String::new()), port: 0, plugin_token: String::new(), ui_token: String::new(), shell: Some(shell), screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() };
     let now = || p.addons.language.lock().unwrap().clone();
     assert_eq!(now(), "es", "sin ventana, la tarjeta sale en español");
     for (order, language) in [
@@ -525,4 +538,39 @@ fn una_apariencia_se_elige_y_se_recuerda() {
     next.start();
     assert_eq!(next.state()["skin"]["id"], "verano");
     assert_eq!(p.addons.wish(&wish("skin", "")).unwrap()["skin"], Value::Null);
+}
+
+#[test]
+fn las_paginas_se_piden_y_cada_respuesta_llega_a_quien_la_espera() {
+    let p = place("paginas", "paginas");
+    let mut all = manifest("paginas");
+    all["agent"] = Value::Null;
+    all["pages"] = json!({ "color": "#ffd166" });
+    fs::write(p.home.join("plugins/eco/steerbar.json"), all.to_string()).unwrap();
+    let ask = |order: Value| p.addons.page("eco", &serde_json::from_value(order).unwrap());
+    let open = || ask(json!({ "do": "open", "page": "a.md" }));
+    assert_eq!(open().unwrap_err(), "Ese plugin está apagado");
+    assert_eq!(p.addons.pages(), json!([]));
+
+    let (_, mut news) = p.hub.watch();
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    p.until("su lista", |p| !p.addons.pages().as_array().unwrap().is_empty());
+    let list = p.addons.pages()[0].clone();
+    assert_eq!((&list["plugin"], &list["new"], &list["pages"][0]["title"]), (&json!("eco"), &json!("Nueva"), &json!("Compra")));
+    assert_eq!(open().unwrap(), json!({ "page": { "id": "a.md", "text": "- pan" } }));
+    let told = std::iter::from_fn(|| news.try_recv().ok()).filter(|line| line.starts_with(r#"{"type":"pages""#)).count();
+    assert_eq!(told, 1, "repetir la misma lista no molesta a nadie");
+    assert_eq!(ask(json!({ "do": "save", "page": "a.md", "text": "- pan" })).unwrap_err(), "El disco está lleno");
+    // No contesta, y luego se cae con alguien esperando: ni uno ni otro se quedan colgados
+    assert_eq!(ask(json!({ "do": "close", "page": "a.md" })).unwrap_err(), "Su programa ha dejado de contestar");
+    assert_eq!(ask(json!({ "do": "delete", "page": "a.md" })).unwrap_err(), "Su programa ha dejado de contestar");
+    p.until("que vuelva a contestar", |_| open().is_ok());
+}
+
+#[test]
+fn solo_se_abre_la_carpeta_de_paginas_de_quien_dice_cual_es() {
+    let p = place("carpeta-paginas", "eco");
+    assert!(p.addons.wish(&wish("folder", "eco")).is_err());
+    p.addons.wish(&wish("on", "eco")).unwrap();
+    assert!(p.addons.wish(&wish("folder", "eco")).is_err());
 }

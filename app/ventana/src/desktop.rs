@@ -16,7 +16,7 @@ pub use windows::{Desktop, alert, confirm};
 #[cfg(windows)]
 mod windows {
     use std::mem::{size_of, zeroed};
-    use std::ptr::null_mut;
+    use std::ptr::{null, null_mut};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::thread;
@@ -31,9 +31,10 @@ mod windows {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_H, VK_LBUTTON, VK_LWIN, VK_RBUTTON,
     };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IDYES, IsWindowVisible, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
-        SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity,
+        SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
@@ -157,9 +158,14 @@ mod windows {
             if through { self.restyle(WS_EX_TRANSPARENT, 0) } else { self.restyle(0, WS_EX_TRANSPARENT) }
         }
 
-        /// Solo cuando pulsas en el cuadro de texto
-        pub fn focus(&self) {
-            let before = self.foreground();
+        /// Solo cuando pulsas para escribir. Si lo tenía la otra ventana de Steerbar, luego hay que devolvérselo a
+        /// quien se lo cogió ella.
+        pub fn focus(&self, other: Option<&Self>) {
+            let mut before = self.foreground();
+            if let Some(other) = other.filter(|other| other.hwnd == before) {
+                before = other.before.swap(0, Ordering::Relaxed);
+                other.restyle(WS_EX_NOACTIVATE, 0);
+            }
             if before != self.hwnd {
                 self.before.store(before, Ordering::Relaxed);
             }
@@ -198,8 +204,8 @@ mod windows {
         }
 
         /// El dictado de Windows (Win + H) escribe donde esté el cursor
-        pub fn dictate(&self) {
-            self.focus();
+        pub fn dictate(&self, other: Option<&Self>) {
+            self.focus(other);
             thread::spawn(|| {
                 // El cuadro de texto tarda un instante en tener el cursor
                 thread::sleep(Duration::from_millis(200));
@@ -210,6 +216,17 @@ mod windows {
                 let keys = [key(VK_LWIN, 0), key(VK_H, 0), key(VK_H, KEYEVENTF_KEYUP), key(VK_LWIN, KEYEVENTF_KEYUP)];
                 unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
             });
+        }
+
+        /// Abre una dirección en el navegador de la persona. Solo llegan webs: lo mira el núcleo.
+        pub fn browse(&self, url: &str) -> bool {
+            unsafe {
+                // Como al coger el foco: así Windows deja que el navegador salga delante
+                SendInput(1, &zeroed::<INPUT>(), size_of::<INPUT>() as i32);
+                let done = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                // Por debajo de 32 son errores
+                done as isize > 32
+            }
         }
 
         /// Qué ventana estás usando
@@ -267,7 +284,6 @@ mod windows {
 
     #[cfg(test)]
     mod tests {
-        use std::ptr::null;
         use std::sync::mpsc::channel;
         use std::time::Instant;
 
@@ -401,11 +417,25 @@ mod windows {
             assert_eq!(under_mouse(), hud.hwnd);
             calm("al dejar pasar el ratón");
 
-            hud.focus();
+            hud.focus(None);
             soon("Steerbar tiene el foco para escribir", || hud.foreground() == hud.hwnd);
             hud.unfocus();
             soon("el foco vuelve al juego", || hud.foreground() == game);
             assert_ne!(style() & WS_EX_NOACTIVATE, 0);
+
+            // De la tarjeta al lienzo y vuelta, sigue siendo del juego
+            let canvas = Desktop::of(window(0, WS_EX_TOPMOST));
+            canvas.show();
+            calm("al salir el lienzo");
+            hud.focus(Some(&canvas));
+            soon("la tarjeta tiene el foco", || hud.foreground() == hud.hwnd);
+            canvas.focus(Some(&hud));
+            soon("el lienzo tiene el foco", || hud.foreground() == canvas.hwnd);
+            assert_ne!(style() & WS_EX_NOACTIVATE, 0, "la tarjeta ya no lo coge con un clic");
+            hud.unfocus();
+            assert_eq!(hud.foreground(), canvas.hwnd, "y al enterarse de que lo ha perdido no se lo quita");
+            canvas.hide();
+            soon("al cerrar el lienzo vuelve al juego", || hud.foreground() == game);
 
             let place = Area { left: 40.0, top: 60.0, right: 300.0, bottom: 500.0 };
             hud.put(place);
@@ -477,9 +507,14 @@ mod other {
             let _ = self.0.set_ignore_cursor_events(through);
         }
 
-        pub fn focus(&self) {
+        pub fn focus(&self, _other: Option<&Self>) {
             let _ = self.0.set_focusable(true);
             let _ = self.0.set_focus();
+        }
+
+        pub fn browse(&self, url: &str) -> bool {
+            let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+            std::process::Command::new(program).arg(url).spawn().is_ok()
         }
 
         pub fn is_focused(&self) -> bool {
@@ -494,8 +529,8 @@ mod other {
             self.unfocus();
         }
 
-        pub fn dictate(&self) {
-            self.focus();
+        pub fn dictate(&self, other: Option<&Self>) {
+            self.focus(other);
         }
 
         pub fn foreground(&self) -> isize {

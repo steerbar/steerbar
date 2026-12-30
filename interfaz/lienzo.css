@@ -1,0 +1,130 @@
+/* Steerbar · el lienzo
+   La ventana de al lado de la tarjeta, para ver una captura en grande o escribir en una página de un plugin. Los
+   colores, los botones y el papel son los de la tarjeta (tarjeta.css), y una apariencia los cambia igual (skins.css). */
+
+html,body{height:100%;overflow:hidden}
+body{user-select:none;-webkit-user-select:none}
+.canvas{position:absolute;inset:0;display:flex;flex-direction:column;border-radius:20px;background:var(--ink);overflow:hidden}
+/* Lo transparente que la rodea es `MARGIN`, en app/ventana/src/canvas.rs: ahí cabe la sombra, y de ahí se la coge para
+   cambiarle el tamaño */
+.shell .canvas{inset:10px;box-shadow:0 2px 9px #000a}
+.edge{display:none;position:absolute}
+.shell .edge{display:block}
+.edge[data-edges=n]{inset:4px 20px auto;height:8px;cursor:ns-resize}
+.edge[data-edges=s]{inset:auto 20px 4px;height:8px;cursor:ns-resize}
+.edge[data-edges=e]{inset:20px 4px 20px auto;width:8px;cursor:ew-resize}
+.edge[data-edges=w]{inset:20px auto 20px 4px;width:8px;cursor:ew-resize}
+.edge[data-edges=nw]{left:4px;top:4px;cursor:nwse-resize}
+.edge[data-edges=se]{right:4px;bottom:4px;cursor:nwse-resize}
+.edge[data-edges=ne]{right:4px;top:4px;cursor:nesw-resize}
+.edge[data-edges=sw]{left:4px;bottom:4px;cursor:nesw-resize}
+.edge:nth-last-of-type(-n+4){width:16px;height:16px;border-radius:8px}
+
+/* ---------- La barra de arriba ---------- */
+#bar{position:relative;z-index:1;flex:none;display:flex;align-items:center;gap:2px;height:46px;padding:0 6px 0 16px}
+.shell #bar{cursor:grab}
+.shell #bar:active{cursor:grabbing}
+#bar h1{flex:0 1 auto;margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;font-weight:600;color:var(--bright)}
+#bar button{flex:none;display:grid;place-content:center;min-width:34px;height:34px;border-radius:11px;color:var(--soft)}
+#bar button:hover{background:var(--raise);color:var(--bright)}
+#bar button svg{width:18px;height:18px}
+#bar #back{margin-left:-10px}
+#zoom{padding:0 9px;font-size:13px;font-variant-numeric:tabular-nums}
+#who{flex:none;margin-right:7px;color:color-mix(in oklab,var(--own,var(--coral)),#000 var(--shade,0%))}
+#who svg{width:18px;height:18px}
+#state{flex:1 1 0;margin-left:8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+.tools{flex:none;display:flex;gap:2px}
+.turned{rotate:180deg}
+
+/* ---------- Una imagen en grande ---------- */
+.view{position:relative;flex:1;overflow:hidden;touch-action:none}
+.view.near{cursor:grab}
+.view.near:active{cursor:grabbing}
+.view img{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0;-webkit-user-drag:none}
+.view img:not([src]){display:none}
+/* Muy de cerca interesan los píxeles, no que salga suave */
+.view .crisp{image-rendering:pixelated}
+.view p{position:absolute;inset:0;display:grid;place-content:center;margin:0;padding:24px;text-align:center;color:var(--dim)}
+.go{position:absolute;top:50%;display:grid;place-content:center;width:40px;height:40px;margin-top:-20px;border-radius:20px;background:color-mix(in srgb,var(--ink) 78%,transparent);color:var(--bright);opacity:0}
+.view:hover .go,.go:focus-visible{opacity:1}
+.go:hover{background:var(--key)}
+.go:disabled{display:none}
+#before{left:10px}
+#after{right:10px}
+
+/* ---------- Una página ---------- */
+.page{flex:1;display:flex;flex-direction:column;min-height:0}
+.page .scroll{flex:1;padding:0;overflow:hidden auto;cursor:text}
+#paper{min-height:100%;padding:4px 26px 44px;outline:0;caret-color:var(--coral);font-size:15.5px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+/* Cada línea. Lo que va delante de sus letras no es texto: ni se borra ni se copia con ellas. */
+.b{position:relative;min-height:1.55em;padding:2px 0}
+.b[data-is^=h]{line-height:1.3;font-weight:650;color:var(--bright)}
+.b[data-is=h1]{padding:4px 0 6px;font-size:1.52em}
+.b[data-is=h2]{padding:14px 0 4px;font-size:1.24em}
+.b:is([data-is=h3],[data-is=h4],[data-is=h5],[data-is=h6]){padding:10px 0 3px;font-size:1.08em}
+.b[data-deep]{margin-left:calc(var(--deep)*25px)}
+.b[data-deep="1"]{--deep:1}.b[data-deep="2"]{--deep:2}.b[data-deep="3"]{--deep:3}.b[data-deep="4"]{--deep:4}.b[data-deep="5"]{--deep:5}.b[data-deep="6"]{--deep:6}
+.b:is([data-is=point],[data-is=number],[data-is=task]){padding-left:25px}
+.b:is([data-is=point],[data-is=number],[data-is=task])::before{position:absolute;left:0;color:var(--coral)}
+.b[data-is=point]::before{content:'';top:calc(2px + .7em);left:7px;width:6px;height:6px;border-radius:3px;background:var(--coral)}
+.b[data-is=point][data-deep]::before{background:none;box-shadow:inset 0 0 0 1.5px var(--coral)}
+.b[data-is=number]::before{content:attr(data-num);min-width:18px;margin-left:-6px;padding-right:4px;text-align:right;font-variant-numeric:tabular-nums}
+/* La casilla se pinta aquí y se pulsa donde está: es la sangría de la línea (`TICK`, en editor.js) */
+.b[data-is=task]::before{content:'';top:calc(2px + .26em);width:17px;height:17px;border-radius:5.5px;box-shadow:inset 0 0 0 1.6px var(--faint);cursor:pointer}
+.b[data-is=task]:hover::before{box-shadow:inset 0 0 0 1.6px var(--coral)}
+.b[data-done]::before{background:var(--coral)}
+.b[data-done]::after{content:'';position:absolute;left:5.6px;top:calc(2px + .26em + 3.2px);width:5px;height:8.5px;border:solid var(--on-coral);border-width:0 2px 2px 0;rotate:42deg;pointer-events:none}
+.b[data-done]{color:var(--dim);text-decoration:line-through;text-decoration-color:var(--faint)}
+.b[data-is=quote]{padding-left:14px;color:var(--soft)}
+.b[data-is=quote]::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:2px;background:var(--line)}
+.b[data-is=code]{padding:1px 14px;background:var(--raise);font:.88em/1.6 'Cascadia Mono',Consolas,monospace;color:var(--bright)}
+.b:not([data-is=code])+[data-is=code],.b[data-is=code]:first-child{padding-top:9px;border-radius:12px 12px 0 0}
+.b[data-is=code]:has(+:not([data-is=code])),.b[data-is=code]:last-child{padding-bottom:9px;border-bottom-left-radius:12px;border-bottom-right-radius:12px}
+.b[data-is=rule]::before{content:'';position:absolute;inset:50% 0 auto;height:1px;background:var(--line)}
+.b[data-hint]::after{content:attr(data-hint);position:absolute;left:0;top:4px;color:var(--faint);pointer-events:none}
+
+/* La letra de cada tramo */
+[data-marks*=b]{font-weight:700;color:var(--bright)}
+[data-marks*=i]{font-style:italic}
+[data-marks*=s]{text-decoration:line-through;color:var(--dim)}
+[data-marks*=m]{padding:1px 0;border-radius:3px;background:color-mix(in srgb,var(--high) 34%,transparent);color:var(--bright)}
+[data-marks*=c]{padding:1px 4px;border-radius:5px;background:var(--raise);font:.9em 'Cascadia Mono',Consolas,monospace;color:var(--bright)}
+#paper a{color:var(--coral);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:3px;cursor:pointer}
+#paper img{display:inline-block;max-width:100%;max-height:380px;margin:3px 0;border-radius:10px;vertical-align:bottom;background:var(--raise);cursor:zoom-in}
+#paper img:not([src]){width:150px;height:84px}
+#paper img.lost{display:inline-grid;width:auto;height:auto;padding:9px 13px;color:var(--dim);font-size:13px;cursor:default}
+
+/* ---------- Los botones de abajo ---------- */
+.keys{flex:none;display:flex;justify-content:center;gap:1px;padding:5px 8px 8px;border-top:1px solid var(--line)}
+.keys button{flex:0 1 37px;display:grid;place-content:center;min-width:24px;height:34px;border-radius:11px;color:var(--soft)}
+.keys button:hover:enabled{background:var(--raise);color:var(--bright)}
+.keys [aria-pressed=true]{background:var(--raise);color:var(--coral)}
+.keys svg{width:18px;height:18px}
+.keys i{flex:none;width:1px;height:16px;margin:9px 4px;background:var(--line)}
+
+/* ---------- Lo que se pregunta ---------- */
+.pop{position:absolute;z-index:2;width:max-content;max-width:min(330px,calc(100% - 20px));max-height:calc(100% - 66px);padding:7px;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:var(--faint) transparent;border-radius:15px;background:var(--raise);box-shadow:0 0 0 1px var(--line),0 9px 24px #0009}
+.pop p{margin:4px 8px 8px;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+.pop .to{margin:4px 8px 6px;max-height:5.6em;overflow:auto;font-size:13px;color:var(--soft);user-select:text;-webkit-user-select:text}
+.pop .row{display:flex;gap:4px;justify-content:flex-end}
+.pop button{min-height:32px;padding:0 11px;border-radius:10px;font-size:14px;color:var(--bright)}
+.pop button:hover:enabled{background:var(--key)}
+.pop .main{background:var(--coral);color:var(--on-coral);font-weight:600}
+.pop .main:hover:enabled{background:var(--coral);filter:brightness(1.1)}
+.pop .item{display:block;width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pop h2{margin:6px 11px 4px;font-size:12.5px;font-weight:600;color:var(--dim)}
+.pop input{display:block;width:290px;max-width:100%;height:36px;margin-bottom:6px;padding:0 11px;border:0;outline:0;border-radius:10px;background:var(--ink);font:inherit;font-size:14px;color:var(--text)}
+.pop input:focus{box-shadow:inset 0 0 0 1.5px var(--coral)}
+.pop input::placeholder{color:var(--dim)}
+.pop .bad{color:var(--bad);font-size:13px}
+
+/* Lo que ha ido mal, y qué se puede hacer */
+.wrong{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:9px 16px 11px;border-top:1px solid var(--line);font-size:14px;line-height:1.4}
+.wrong p{flex:1 1 200px;margin:0;color:var(--bad)}
+
+@media (prefers-reduced-motion:no-preference){
+  .go{transition:opacity .14s}
+  .pop{animation:pop .13s var(--out)}
+  @keyframes pop{from{opacity:0;translate:0 -4px}}
+  .b[data-done]::before{transition:background-color .12s}
+}

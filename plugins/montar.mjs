@@ -15,8 +15,11 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url))
-// El motor de HyperGlass Live solo existe para Windows
-const PLUGINS = ['hermes', 'pi', 'apariencias', ...(process.platform === 'win32' ? ['hyperglass-live'] : [])]
+/** Los que se ofrecen a la gente. El motor de HyperGlass Live solo existe para Windows */
+export const SALEN = ['notas', 'hermes', ...(process.platform === 'win32' ? ['hyperglass-live'] : [])]
+/** Los demás que haya en esta carpeta, sin terminar: se compilan y se prueban, pero no se reparten */
+export const SIN_ACABAR = fs.readdirSync(AQUI).filter(id => id !== 'hyperglass-live' && !SALEN.includes(id) && fs.existsSync(path.join(AQUI, id, 'steerbar.json')))
+const TODOS = [...SALEN, ...SIN_ACABAR]
 const EXE = process.platform === 'win32' ? '.exe' : ''
 const DE_CASA = new Set(['src', 'target', 'Cargo.toml', 'Cargo.lock'])
 const PIEZAS = ['.mjs', '.py']
@@ -40,9 +43,9 @@ function compilar(cwd, rapido) {
   return path.join(JSON.parse(cargo('metadata', '--no-deps', '--format-version', '1')).target_directory, rapido ? 'debug' : 'release')
 }
 
-export function juntar(destino, { rapido = false } = {}) {
+export function juntar(destino, { rapido = false, cuales = SALEN } = {}) {
   const juntos = compilar(AQUI, rapido)
-  for (const id of PLUGINS) {
+  for (const id of cuales) {
     const de = path.join(AQUI, id), a = path.join(destino, id)
     fs.rmSync(a, { recursive: true, force: true })
     fs.mkdirSync(a, { recursive: true })
@@ -52,7 +55,7 @@ export function juntar(destino, { rapido = false } = {}) {
     const hecho = fs.existsSync(path.join(de, 'Cargo.lock')) ? compilar(de, rapido) : juntos
     fs.copyFileSync(path.join(hecho, id + EXE), path.join(a, id + EXE))
   }
-  return PLUGINS
+  return cuales
 }
 
 function instalar(listos) {
@@ -60,7 +63,7 @@ function instalar(listos) {
   fs.mkdirSync(carpeta, { recursive: true })
   const guardado = fs.existsSync(ajustes) ? JSON.parse(fs.readFileSync(ajustes, 'utf8')) : {}
   guardado.on ??= {}
-  for (const id of PLUGINS) {
+  for (const id of TODOS) {
     const a = path.join(carpeta, id), nuevo = !fs.existsSync(a)
     try {
       fs.cpSync(path.join(listos, id), a, { recursive: true })
@@ -79,7 +82,7 @@ function instalar(listos) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const ordenes = process.argv.slice(2), destino = path.resolve(ordenes.find(o => !o.startsWith('--')) ?? path.join(AQUI, 'listos'))
   if (ordenes.includes('--ejemplos')) ejemplos(destino)
-  else juntar(destino, { rapido: ordenes.includes('--rapido') })
+  else juntar(destino, { rapido: ordenes.includes('--rapido'), cuales: TODOS })
   console.log('Listos en ' + destino)
   if (ordenes.includes('--instalar')) instalar(destino)
 }

@@ -39,6 +39,8 @@ pub enum News {
     /// Lo que hacen los demás agentes, para los plugins que escuchan. A cualquiera le llega así también
     /// `{ "type": "language", "language": "en" }` si la persona cambia el idioma de la tarjeta. Y al que pinta
     /// detrás de ella, dónde está: `{ "type": "backdrop", "hwnd": …, "skin": "…", "captured": …, "pieces": […] }`.
+    /// Al que tiene páginas, lo que se le pide de una: `{ "type": "page", "ask": 1, "do": "open", "page": "…" }`.
+    /// Se contesta con [`Steerbar::page`].
     Heard(Value),
 }
 
@@ -76,6 +78,7 @@ pub struct Steerbar {
     pub data: PathBuf,
     language: Arc<Mutex<String>>,
     told: HashMap<String, Told>,
+    listed: Value,
     out: Box<dyn Write + Send>,
 }
 
@@ -104,7 +107,7 @@ impl Steerbar {
 
     fn to(out: impl Write + Send + 'static, hello: &Value) -> Self {
         let of = |name: &str| hello[name].as_str().unwrap_or_default().to_owned();
-        Self { data: of("data").into(), language: Arc::new(Mutex::new(of("language"))), told: HashMap::new(), out: Box::new(out) }
+        Self { data: of("data").into(), language: Arc::new(Mutex::new(of("language"))), told: HashMap::new(), listed: Value::Null, out: Box::new(out) }
     }
 
     /// En qué idioma está la tarjeta: `es`, `en`… Es siempre el de ahora: si la persona lo cambia, llega
@@ -126,6 +129,12 @@ impl Steerbar {
         let Value::Object(mut set) = state else { return };
         let fresh = !self.told.contains_key(id);
         let told = self.told.entry(id.to_owned()).or_default();
+        // El núcleo olvida el texto al cambiar de turno. Dos respuestas iguales en turnos
+        // distintos también se tienen que oír dos veces.
+        if let Some(turn) = set.get("turn")
+            && told.set.get("turn").map(|old| &old["id"]) != Some(&turn["id"]) {
+            told.said.clear();
+        }
         set.retain(|name, value| told.set.get(name) != Some(value));
         let talks = !said.is_empty() && told.said != said;
         if !fresh && set.is_empty() && !talks {
@@ -180,6 +189,29 @@ impl Steerbar {
         self.tell(&json!({ "type": "backdrop", "ready": ready, "captured": captured }));
     }
 
+    /// Las páginas que tiene, para la lista de la tarjeta y en ese orden: `[{ "id": "compra.md", "title": "Compra",
+    /// "note": "Pan, leche", "at": 1767100000000, "version": "…" }]`. `new` es lo que pone en el botón de empezar
+    /// otra; vacío, no lo hay. `folder` es donde están, si son archivos. Repetir lo mismo no cuesta nada.
+    pub fn pages(&mut self, new: &str, folder: &str, pages: Value) {
+        let news = json!({ "type": "pages", "new": new, "folder": folder, "pages": pages });
+        if self.listed != news {
+            self.tell(&news);
+            self.listed = news;
+        }
+    }
+
+    /// Contesta a una línea `page`; `ask` es el suyo. Hay que contestarlas todas, aunque sea con `json!({})`. Lo que
+    /// lleva cada respuesta está en la guía. Si no ha podido ser, el porqué: se lee tal cual.
+    pub fn page(&mut self, ask: &Value, answer: Result<Value, String>) {
+        let mut news = json!({ "type": "page", "ask": ask });
+        match answer {
+            Ok(Value::Object(answer)) => news.as_object_mut().expect("es un objeto").extend(answer),
+            Ok(_) => {}
+            Err(why) => news["error"] = why.into(),
+        }
+        self.tell(&news);
+    }
+
     /// Cómo ha acabado un mensaje: `delivered` si le ha llegado o `refused`, con el porqué
     pub fn result(&mut self, session: &str, id: &str, status: &str, reason: &str) {
         self.tell(&json!({ "type": "result", "session": session, "id": id, "status": status, "reason": reason }));
@@ -226,6 +258,18 @@ mod tests {
     }
 
     #[test]
+    fn una_respuesta_igual_en_otro_turno_tambien_llega() {
+        let paper = Paper::default();
+        let mut app = Steerbar::to(paper.clone(), &Value::Null);
+        for id in ["a", "a", "b"] {
+            app.session("1", json!({"turn":{"id":id}}), "Listo");
+        }
+        let lines = paper.take();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["said"], "Listo");
+    }
+
+    #[test]
     fn se_despide_una_vez_de_las_que_ya_no_estan() {
         let paper = Paper::default();
         let mut steerbar = Steerbar::to(paper.clone(), &Value::Null);
@@ -249,6 +293,25 @@ mod tests {
             json!({ "type": "image", "session": "1", "id": "i1", "mime": "image/png", "tool": "Captura", "data": "aG9sYQ==" }),
             json!({ "type": "usage", "limits": [{ "kind": "five_hour", "percentUsed": 40 }] }),
             json!({ "type": "backdrop", "ready": true, "captured": false }),
+        ]);
+    }
+
+    #[test]
+    fn las_paginas_van_como_las_espera_la_app_y_la_lista_solo_si_cambia() {
+        let paper = Paper::default();
+        let mut steerbar = Steerbar::to(paper.clone(), &Value::Null);
+        for title in ["Compra", "Compra", "Cena"] {
+            steerbar.pages("Nueva", "C:\\Notas", json!([{ "id": "a.md", "title": title }]));
+        }
+        assert_eq!(paper.take().iter().map(|one| one["pages"][0]["title"].clone()).collect::<Vec<_>>(), ["Compra", "Cena"]);
+        let Some(News::Heard(news)) = News::read(r#"{"type":"page","ask":7,"do":"open","page":"a.md"}"#) else { panic!("le llega") };
+        steerbar.page(&news["ask"], Ok(json!({ "page": { "id": "a.md", "text": "Pan" } })));
+        steerbar.page(&news["ask"], Ok(Value::Null));
+        steerbar.page(&news["ask"], Err("No está".into()));
+        assert_eq!(paper.take(), [
+            json!({ "type": "page", "ask": 7, "page": { "id": "a.md", "text": "Pan" } }),
+            json!({ "type": "page", "ask": 7 }),
+            json!({ "type": "page", "ask": 7, "error": "No está" }),
         ]);
     }
 

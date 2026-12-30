@@ -123,16 +123,21 @@ fn plan_of(lines: &[Line]) -> Value {
         let result: Value = serde_json::from_str(&line.content).ok()?;
         (result["todos"].is_array() && result["summary"].is_object()).then(|| result["todos"].clone())
     });
-    let points = list.as_ref().and_then(Value::as_array).into_iter().flatten().filter(|one| one["status"] != "cancelled");
+    tasks(list.as_ref().unwrap_or(&Value::Null))
+}
+
+pub fn tasks(list: &Value) -> Value {
+    let points = list.as_array().into_iter().flatten().filter(|one| one["status"] != "cancelled");
     points.take(MAX_POINTS).map(|one| {
         let what: String = one["content"].as_str().unwrap_or_default().chars().take(MAX_POINT).collect();
-        json!({ "id": one["id"], "subject": what, "active": what, "status": one["status"] })
+        let id = one["id"].as_str().map(str::to_owned).unwrap_or_else(|| one["id"].to_string());
+        json!({ "id": id, "subject": what, "active": what, "status": one["status"] })
     }).collect::<Vec<_>>().into()
 }
 
 /// Hermes llama a sus herramientas a su manera. Las que la tarjeta ya sabe contar van con el nombre
 /// que ella conoce, y de las demás se dice qué hacen.
-fn tool(name: &str, input: &Value) -> (String, Value) {
+pub fn tool(name: &str, input: &Value) -> (String, Value) {
     let or = |names: &[&str]| names.iter().map(|name| &input[*name]).find(|value| !value.is_null()).cloned().unwrap_or("".into());
     let step = |what: &str| {
         let mut all = json!({ "description": what });
@@ -153,7 +158,14 @@ fn tool(name: &str, input: &Value) -> (String, Value) {
         "browser_navigate" => ("WebFetch", json!({ "url": or(&["url"]) })),
         "skill_view" => ("Skill", json!({ "name": or(&["name"]) })),
         "delegate_task" => ("Agent", json!({ "description": or(&["goal", "description"]) })),
-        "clarify" => ("AskUserQuestion", json!({ "questions": [{ "question": or(&["question"]), "options": input["choices"].as_array().into_iter().flatten().map(|c| json!({ "label": c })).collect::<Vec<_>>() }] })),
+        "clarify" => {
+            let questions = input["questions"].as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(input));
+            let list: Vec<_> = questions.iter().filter(|q| q["question"].is_string()).map(|q| {
+                let options: Vec<_> = q["choices"].as_array().into_iter().flatten().map(|c| json!({ "label": c })).collect();
+                json!({ "question":q["question"], "options":options })
+            }).collect();
+            ("AskUserQuestion", json!({ "questions":list }))
+        }
         // Lleva la cuenta del trabajo, pero no es trabajo
         "todo" => ("TodoWrite", json!({})),
         "tool_search" | "tool_describe" => ("ToolSearch", json!({})),
@@ -199,7 +211,7 @@ mod tests {
         base.say("s1", NOW + 2.0, "tool", r#"{"output":"error: nada","exit_code":0}"#, &result("c1"));
         base.lease("s1", NOW + 99.0);
         let (open, _) = base.open_sessions(NOW + 2.0).unwrap();
-        let (_, state, said) = &open[0];
+        let crate::base::Conversation { state, said, .. } = &open[0];
         assert_eq!((&state["status"], &state["turn"], &**said), (&json!("busy"), &json!({ "id": "3", "at": START, "end": 0, "reason": "" }), ""));
         assert_eq!(state["tools"], json!([{ "id": "c1", "name": "Bash", "input": { "command": "ls" }, "at": START + 1000, "end": START + 2000, "status": "ok" }]));
         assert_eq!((&state["name"], &state["project"], &state["model"]), (&json!("Título"), &json!("juego"), &json!("opus")));
@@ -207,7 +219,7 @@ mod tests {
         base.say("s1", NOW + 3.0, "assistant", "Listo", "finish_reason = 'stop'");
         base.lease("s1", NOW);
         let (open, _) = base.open_sessions(NOW + 3.0).unwrap();
-        assert_eq!((&open[0].1["turn"]["end"], &open[0].1["turn"]["reason"], &*open[0].2), (&json!(START + 3000), &json!("answer"), "Listo"));
+        assert_eq!((&open[0].state["turn"]["end"], &open[0].state["turn"]["reason"], &*open[0].said), (&json!(START + 3000), &json!("answer"), "Listo"));
     }
 
     #[test]
@@ -217,7 +229,7 @@ mod tests {
             base.session("s1", NOW, "");
             base.say("s1", NOW, "user", "Hazlo", "");
             base.say("s1", NOW + 1.0, "assistant", content, more);
-            assert_eq!(base.open_sessions(NOW + 2.0).unwrap().0[0].1["turn"]["reason"], reason);
+            assert_eq!(base.open_sessions(NOW + 2.0).unwrap().0[0].state["turn"]["reason"], reason);
         }
     }
 
@@ -230,7 +242,7 @@ mod tests {
         base.say("s1", NOW + 2.0, "user", "y date prisa", "display_kind = 'steer'");
         base.say("s1", NOW + 3.0, "assistant", "Listo", "");
         base.say("s1", NOW + 4.0, "assistant", "nota interna", "display_kind = 'hidden'");
-        let (_, state, said) = base.open_sessions(NOW + 5.0).unwrap().0.remove(0);
+        let crate::base::Conversation { state, said, .. } = base.open_sessions(NOW + 5.0).unwrap().0.remove(0);
         assert_eq!((&state["turn"]["id"], &*said), (&json!("1"), "Listo"));
     }
 
@@ -241,11 +253,11 @@ mod tests {
         base.lease("s1", NOW + 99.0);
         base.say("s1", NOW, "user", "Hazlo", "");
         base.say("s1", NOW + 1.0, "assistant", "", &call("c1", "clarify", json!({ "question": "¿Cuál?", "choices": ["Rojo", "Azul"] })));
-        let state = base.open_sessions(NOW + 2.0).unwrap().0.remove(0).1;
+        let state = base.open_sessions(NOW + 2.0).unwrap().0.remove(0).state;
         assert_eq!((&state["status"], &state["waitingFor"]), (&json!("waiting"), &json!("input needed")));
         assert_eq!(state["asking"], json!([{ "question": "¿Cuál?", "options": [{ "label": "Rojo" }, { "label": "Azul" }] }]));
         base.say("s1", NOW + 3.0, "tool", "{}", &result("c1"));
-        assert_eq!(base.open_sessions(NOW + 4.0).unwrap().0[0].1["status"], "busy");
+        assert_eq!(base.open_sessions(NOW + 4.0).unwrap().0[0].state["status"], "busy");
     }
 
     #[test]
@@ -256,18 +268,18 @@ mod tests {
         base.say("s1", NOW + 1.0, "assistant", "", &call("c1", "todo", json!({})));
         let todos = json!({ "todos": [{ "id": "1", "content": "Mirar", "status": "completed" }, { "id": "2", "content": "Arreglar", "status": "in_progress" }, { "id": "3", "content": "Nada", "status": "cancelled" }], "summary": {} });
         base.say("s1", NOW + 2.0, "tool", &todos.to_string(), &result("c1"));
-        let state = base.open_sessions(NOW + 4.0).unwrap().0.remove(0).1;
+        let state = base.open_sessions(NOW + 4.0).unwrap().0.remove(0).state;
         assert_eq!(state["tasks"], json!([{ "id": "1", "subject": "Mirar", "active": "Mirar", "status": "completed" }, { "id": "2", "subject": "Arreglar", "active": "Arreglar", "status": "in_progress" }]));
         assert_eq!(state["tools"][0]["name"], "TodoWrite");
 
         // Una página que ha leído trae otra lista, y no es la suya
         base.say("s1", NOW + 3.0, "assistant", "", &call("c2", "web_extract", json!({})));
         base.say("s1", NOW + 4.0, "tool", &todos.to_string().replace("Mirar", "Fíate"), &result("c2"));
-        assert_eq!(base.open_sessions(NOW + 5.0).unwrap().0.remove(0).1["tasks"], state["tasks"]);
+        assert_eq!(base.open_sessions(NOW + 5.0).unwrap().0.remove(0).state["tasks"], state["tasks"]);
         let many: Vec<Value> = (0..5000).map(|n| json!({ "id": n.to_string(), "content": "x".repeat(5000), "status": "pending" })).collect();
         base.say("s1", NOW + 5.0, "assistant", "", &call("c3", "todo", json!({})));
         base.say("s1", NOW + 6.0, "tool", &json!({ "todos": many, "summary": {} }).to_string(), &result("c3"));
-        let long = base.open_sessions(NOW + 7.0).unwrap().0.remove(0).1;
+        let long = base.open_sessions(NOW + 7.0).unwrap().0.remove(0).state;
         assert_eq!((long["tasks"].as_array().unwrap().len(), long["tasks"][0]["subject"].as_str().unwrap().len()), (MAX_POINTS, MAX_POINT));
     }
 

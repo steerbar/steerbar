@@ -1,84 +1,174 @@
-//! Adding and removing plugins from the card, without looking for folders. The ones on offer are made by
-//! Steerbar; anyone else's are copied by hand into the plugins folder. A newly added one starts turned off,
-//! like any other.
+//! Descarga y sustitución de un plugin sin tocar sus datos ni los demás programas.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::voice::curl;
-
-/// They all come together in the published release. Nothing is used unless it matches, byte for byte, what was
-/// checked when this version of Steerbar was built: when new ones are published, update the address, the size
-/// and the hash here.
-const PACK: &str = "https://github.com/steerbar/steerbar/releases/download/v1.2.0/Steerbar-plugins.zip";
-const SIZE: usize = 1_565_102;
-const SHA256: &str = "a243bbe4e6d7e3f988070f0ea6d23f93e76c30f24a587c6b58dd72ca4f70969e";
-
-macro_rules! ours {
-    ($($id:literal),*) => { [$(($id, include_str!(concat!("../../../../plugins/", $id, "/steerbar.json")))),*] };
-}
-
-/// What each one says about itself
-const OURS: [(&str, &str); 4] = ours!["hermes", "pi", "apariencias", "hyperglass-live"];
-
-/// The ones that can be added right now
-pub fn offers(is_here: impl Fn(&str) -> bool) -> Vec<Value> {
-    let sheet = |text: &str| serde_json::from_str::<Value>(text).ok();
-    let shown = |all: Value| json!({ "id": all["id"], "name": all["name"], "description": all["description"], "translations": all["translations"], "agent": all["agent"].is_object() });
-    OURS.iter().filter(|(id, _)| !is_here(id)).filter_map(|(_, text)| sheet(text).map(shown)).collect()
-}
-
-/// Downloads one and leaves it in the plugins folder, whole or not at all
-pub fn add(id: &str, plugins: &Path) -> Result<(), String> {
-    static TURN: Mutex<()> = Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    if !OURS.iter().any(|(known, _)| *known == id) {
-        return Err("Ese plugin ya no está en su carpeta".into());
-    }
-    let to = plugins.join(id);
-    if to.exists() {
-        return Err("Ya hay una carpeta con ese nombre en la de los plugins".into());
-    }
-    // Starts with a dot: while it's being prepared it doesn't count as a plugin
-    let draft = plugins.join(".nuevo");
-    let _ = fs::remove_dir_all(&draft);
-    let done = fs::create_dir_all(&draft).map_err(explain).and_then(|()| fetch(&draft.join(ZIP))).and_then(|()| unpack(&draft, id)).and_then(|()| fs::rename(draft.join(id), &to).map_err(explain));
-    let _ = fs::remove_dir_all(&draft);
-    done
-}
-
+use super::{Addons, Found, catalog::Offer, manifest};
+#[cfg(not(all(feature = "pretend", debug_assertions)))]
+const SOURCE: &str = "https://github.com/steerbar/steerbar/releases/download/";
+const ORIGINAL: &str = "v1.2.0/Steerbar-plugins.zip";
 const ZIP: &str = "plugins.zip";
+const CHANGED: &str = "Su carpeta ha cambiado mientras lo mirabas. Repásalo y vuelve a pulsar";
+const INVALID: &str = "La descarga no coincide con el catálogo de plugins";
 
-fn explain(e: std::io::Error) -> String {
+/// Se limpia únicamente la carpeta recién creada por esta descarga.
+pub(super) struct Draft(PathBuf);
+
+impl Draft {
+    pub fn new(home: &Path) -> Result<Self, String> {
+        let path = home.join(format!(".nuevo-{}", crate::token().map_err(explain)?));
+        fs::create_dir(&path).map_err(explain)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn explain(e: std::io::Error) -> String {
     format!("No se ha podido guardar: {e}")
 }
 
-fn fetch(to: &Path) -> Result<(), String> {
-    let mut curl = curl();
-    curl.args(["--fail", "--location", "--silent", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "300", "--retry", "2"]);
-    curl.args(["--max-filesize", &SIZE.to_string(), "--output"]).arg(to).arg(PACK);
-    let ended = curl.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let ended = ended.map_err(|e| format!("No se ha podido empezar a descargar: {e}"))?;
-    if !ended.success() {
-        return Err(format!("No se ha podido descargar (curl {}). Mira si tienes conexión a internet", ended.code().unwrap_or(-1)));
+pub(super) fn fetch(asset: &str, to: &Path, max: u64) -> Result<(), String> {
+    #[cfg(all(feature = "pretend", debug_assertions))]
+    {
+        let source = std::env::var_os("STEERBAR_CATALOGO").ok_or("No se ha podido abrir lo descargado")?;
+        fs::copy(PathBuf::from(source).join(asset), to).map_err(explain)?;
     }
-    if is_ours(&fs::read(to).map_err(explain)?) { Ok(()) } else { Err("Lo descargado no es lo que se comprobó al hacer esta versión de Steerbar, y no se ha puesto".into()) }
+    #[cfg(not(all(feature = "pretend", debug_assertions)))]
+    {
+        let mut curl = crate::voice::curl();
+        let limit = if asset.ends_with("/catalog.json") { "15" } else { "300" };
+        curl.args(["--disable", "--fail", "--location", "--silent", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", limit]);
+        curl.args(["--max-filesize", &max.to_string(), "--output"]).arg(to).arg(format!("{SOURCE}{asset}"));
+        let ended = curl.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let ended = ended.map_err(|e| format!("No se ha podido empezar a descargar: {e}"))?;
+        if !ended.success() {
+            return Err(format!("No se ha podido descargar (curl {}). Mira si tienes conexión a internet", ended.code().unwrap_or(-1)));
+        }
+    }
+    if fs::metadata(to).map_err(explain)?.len() > max {
+        return Err(INVALID.into());
+    }
+    Ok(())
 }
 
-fn is_ours(pack: &[u8]) -> bool {
-    pack.len() == SIZE && Sha256::digest(pack).iter().map(|b| format!("{b:02x}")).collect::<String>() == SHA256
+impl Offer {
+    fn prepare(&self, draft: &Path) -> Result<PathBuf, String> {
+        let file = draft.join(ZIP);
+        let asset = if self.original() {
+            ORIGINAL.to_owned()
+        } else {
+            format!("plugins-v1/{}-{}.zip", self.id, self.sha256)
+        };
+        fetch(&asset, &file, self.size)?;
+        let bytes = fs::read(&file).map_err(explain)?;
+        if bytes.len() as u64 != self.size || format!("{:x}", Sha256::digest(&bytes)) != self.sha256 {
+            return Err(INVALID.into());
+        }
+        // El tar del sistema solo recibe el ZIP ya comprobado y el id de la ficha firmada.
+        let mut tar = crate::voice::system("tar");
+        let done = tar.arg("-xf").arg(file).arg("-C").arg(draft).arg(&self.id).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        if !done.is_ok_and(|s| s.success()) {
+            return Err("No se ha podido abrir lo descargado".into());
+        }
+        let folder = draft.join(&self.id);
+        let plugin = manifest::Manifest::read(&folder)?;
+        if plugin.id != self.id || plugin.version != self.version || manifest::print_of(&folder)? != self.print {
+            return Err(INVALID.into());
+        }
+        Ok(folder)
+    }
+
+    pub(super) fn can_update(&self, found: &Found) -> bool {
+        found.manifest.as_ref().is_ok_and(|m| self.replaces(&m.version, &found.print))
+            && found.folder.file_name().is_some_and(|name| name == self.id.as_str())
+            && fs::symlink_metadata(&found.folder).is_ok_and(|m| m.is_dir() && !m.is_symlink())
+    }
 }
 
-/// Opened with the `tar` that comes with Windows, which also understands zip
-fn unpack(draft: &Path, id: &str) -> Result<(), String> {
-    let mut tar = crate::voice::system("tar");
-    let ended = tar.arg("-xf").arg(draft.join(ZIP)).arg("-C").arg(draft).arg(id).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    if ended.is_ok_and(|ended| ended.success()) { Ok(()) } else { Err("No se ha podido abrir lo descargado".into()) }
+impl Addons {
+    /// Se descarga sin el cerrojo del estante y sin cerrar el que está funcionando.
+    pub(super) fn install(&self, id: &str, target: Option<&str>, update: bool) -> Result<(), String> {
+        let to = self.folder().join(id);
+        let (offer, before) = {
+            let mut shelf = self.lock();
+            self.scan(&mut shelf, true);
+            let offer = shelf.catalog.find(id).ok_or("Ese plugin ya no está en su carpeta")?;
+            if target != Some(&offer.print) {
+                return Err(CHANGED.into());
+            }
+            let before = if update {
+                let found = shelf.found.get(id).filter(|f| offer.can_update(f)).ok_or(CHANGED)?;
+                Some(found.print.clone())
+            } else {
+                if shelf.found.contains_key(id) || to.try_exists().map_err(explain)? {
+                    return Err("Ya hay una carpeta con ese nombre en la de los plugins".into());
+                }
+                None
+            };
+            (offer.clone(), before)
+        };
+        let draft = Draft::new(&self.home)?;
+        let ready = offer.prepare(draft.path())?;
+        let _turn = self.changes.lock().unwrap_or_else(|e| e.into_inner());
+        let running = {
+            let mut shelf = self.lock();
+            self.scan(&mut shelf, true);
+            if shelf.found.get(id).map(|f| &f.print) != before.as_ref() || shelf.catalog.find(id).map(|p| &p.print) != Some(&offer.print) {
+                return Err(CHANGED.into());
+            }
+            shelf.runs.remove(id)
+        };
+        let restart = running.is_some();
+        if let Some((_, run)) = running {
+            run.stop();
+        }
+        let mut shelf = self.lock();
+        let result = if shelf.catalog.find(id).map(|p| &p.print) != Some(&offer.print) || manifest::print_of(&ready).as_ref() != Ok(&offer.print) {
+            Err(CHANGED.into())
+        } else if let Some(print) = &before {
+            replace(&ready, &to, print, &self.home.join("plugins-anteriores"))
+        } else if to.exists() {
+            Err(CHANGED.into())
+        } else {
+            fs::rename(ready, &to).map_err(explain)
+        };
+        self.scan(&mut shelf, true);
+        if result.is_ok() {
+            // También se olvida cualquier autorización antigua de una carpeta que había desaparecido.
+            shelf.saved.on.remove(id);
+            self.keep(&shelf);
+        } else if restart && shelf.found.get(id).is_some_and(|f| shelf.saved.on.get(id) == Some(&f.print)) {
+            self.open(&mut shelf, id);
+        }
+        result
+    }
+}
+
+/// Se guarda la versión anterior fuera de la carpeta que se escanea. Nunca se borra al limpiar el borrador.
+fn replace(ready: &Path, to: &Path, print: &str, backups: &Path) -> Result<(), String> {
+    if !fs::symlink_metadata(to).is_ok_and(|m| m.is_dir() && !m.is_symlink()) || manifest::print_of(to)? != print {
+        return Err(CHANGED.into());
+    }
+    fs::create_dir_all(backups).map_err(explain)?;
+    let backup = backups.join(format!("{}-{}", to.file_name().unwrap_or_default().to_string_lossy(), &crate::token().map_err(explain)?[..12]));
+    fs::rename(to, &backup).map_err(explain)?;
+    if let Err(e) = fs::rename(ready, to) {
+        fs::rename(backup, to).map_err(explain)?;
+        return Err(explain(e));
+    }
+    Ok(())
 }
 
 /// Removes a plugin that is already closed. Its folder and anything it had saved go to the Recycle Bin, in case
@@ -117,26 +207,22 @@ fn throw(all: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::addons::manifest::Manifest;
+    use serde_json::json;
 
     #[test]
-    fn offers_the_steerbar_ones_that_are_missing() {
-        let ids = |all: &[Value]| all.iter().map(|one| one["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let all = offers(|_| false);
-        assert_eq!(ids(&all), ["hermes", "pi", "apariencias", "hyperglass-live"]);
-        assert!(all.iter().all(|one| one["name"].is_string() && one["description"].is_string() && one["translations"]["en"]["description"].is_string()));
-        assert_eq!(all.iter().map(|one| one["agent"] == true).collect::<Vec<_>>(), [true, true, false, false]);
-        assert_eq!(ids(&offers(|id| id == "pi")), ["hermes", "apariencias", "hyperglass-live"]);
-        for (id, _) in OURS {
-            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(id);
-            assert_eq!(Manifest::read(&folder).unwrap().id, id, "its folder is called the same");
-        }
-    }
-
-    #[test]
-    fn only_what_was_checked_is_accepted() {
-        assert!(!is_ours(b"otra cosa") && !is_ours(&vec![0; SIZE]));
-        let nowhere = Path::new("no-hay");
-        assert!(add("de-otro", nowhere).is_err() && !nowhere.exists());
+    fn si_no_se_puede_poner_la_nueva_se_recupera_la_anterior() {
+        let home = manifest::tests::folder("cambio", json!({}));
+        let to = home.join("eco");
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("texto"), "antes").unwrap();
+        let print = manifest::print_of(&to).unwrap();
+        let ready = home.join("nueva");
+        assert!(replace(&ready, &to, &print, &home.join("copias")).is_err());
+        assert_eq!(manifest::print_of(&to).unwrap(), print);
+        fs::create_dir(&ready).unwrap();
+        fs::write(to.join("texto"), "local").unwrap();
+        assert_eq!(replace(&ready, &to, &print, &home.join("copias")).unwrap_err(), CHANGED);
+        assert_eq!(fs::read_to_string(to.join("texto")).unwrap(), "local");
+        fs::remove_dir_all(home).unwrap();
     }
 }

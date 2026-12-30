@@ -2,10 +2,10 @@
   "api": 1,
   "id": "hermes",
   "name": "Hermes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Steerbar",
-  "description": "Enseña en directo lo que hace Hermes en este ordenador, en todos sus perfiles. Solo lee sus conversaciones: no escribe en ellas.",
-  "translations": { "en": { "description": "Shows what Hermes is doing on this computer in real time, across all its profiles. It only reads its conversations: it doesn’t write in them." } },
+  "description": "Sigue todos los perfiles de Hermes. Con Hermes abierto, escribe en tus chats locales, empieza uno nuevo y responde a preguntas y permisos.",
+  "translations": { "en": { "description": "Follow all Hermes profiles. With Hermes running, message local chats, start a new one and respond to questions and permission requests." } },
   "run": ["hermes"],
-  "agent": { "icon": "icono.svg", "color": "#c098ff" }
+  "agent": { "icon": "icono.svg", "color": "#c098ff", "can": ["write", "new", "ask"] }
 }

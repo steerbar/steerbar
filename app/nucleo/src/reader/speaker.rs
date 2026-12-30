@@ -2,12 +2,14 @@
 
 /// Suena mientras `on` lo diga, sin quitarle el altavoz a los demás programas. `fill` va dando lo que toca: lo
 /// que ya tenga, nada si aún no está listo, o `None` cuando se ha acabado. `heard` dice cuántas muestras han
-/// sonado ya, que son menos de las que se han dado.
+/// sonado ya, que son menos de las que se han dado. `gain` es el volumen, y se pone en las muestras: hay ordenadores
+/// donde el que ofrece Windows para cada programa no hace nada.
 #[cfg(all(windows, not(feature = "pretend")))]
-pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<usize>, mut heard: impl FnMut(u64)) -> Result<(), String> {
+pub fn play(on: impl Fn() -> bool, gain: impl Fn() -> f32, mut fill: impl FnMut(&mut [f32]) -> Option<usize>, mut heard: impl FnMut(u64)) -> Result<(), String> {
+    use std::collections::VecDeque;
     use std::slice;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Media::Audio::*;
@@ -21,6 +23,9 @@ pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<us
     /// Un segundo, en unidades de 100 ns. Con un juego apretando, este proceso va el último: si solo hubiera
     /// unas décimas guardadas, se oirían cortes.
     const ROOM: i64 = 10_000_000;
+    /// Al arrastrar la barra, cada cuánto se rehace lo guardado, y cuántas muestras tarda en llegar al nuevo
+    const REDO: Duration = Duration::from_millis(80);
+    const EASE: f32 = RATE as f32 / 100.0;
 
     let explain = |e: Error| match e.code() {
         code if code == HRESULT::from_win32(ERROR_NOT_FOUND.0) => "No hay ningún altavoz conectado.".to_owned(),
@@ -44,9 +49,32 @@ pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<us
         };
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, ROOM, 0, &format, None)?;
         let (render, size): (IAudioRenderClient, u32) = (client.GetService()?, client.GetBufferSize()?);
+        // Lo guardado y sin sonar, a todo volumen
+        let mut queued = VecDeque::<f32>::new();
+        let (mut set, mut redone) = (gain(), Instant::now());
         let (mut started, mut over) = (false, false);
         while on() {
+            let wanted = gain();
+            // Si no se rehiciera lo guardado, el cambio tardaría un segundo en notarse
+            if wanted != set && (!started || redone.elapsed() >= REDO) {
+                if started {
+                    client.Stop()?;
+                    let left = client.GetCurrentPadding()?;
+                    client.Reset()?;
+                    queued.drain(..queued.len().saturating_sub(left as usize));
+                    if left > 0 {
+                        let room = slice::from_raw_parts_mut(render.GetBuffer(left)?.cast::<f32>(), left as usize);
+                        for (i, (to, sample)) in room.iter_mut().zip(&queued).enumerate() {
+                            *to = sample * (set + (wanted - set) * (i as f32 / EASE).min(1.0));
+                        }
+                        render.ReleaseBuffer(left, 0)?;
+                    }
+                    client.Start()?;
+                }
+                (set, redone) = (wanted, Instant::now());
+            }
             let waiting = if started { client.GetCurrentPadding()? } else { 0 };
+            queued.drain(..queued.len().saturating_sub(waiting as usize));
             if started {
                 heard(given - u64::from(waiting));
             }
@@ -59,6 +87,10 @@ pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<us
                 let got = fill(room);
                 over = got.is_none();
                 let got = got.unwrap_or(0) as u32;
+                for sample in &mut room[..got as usize] {
+                    queued.push_back(*sample);
+                    *sample *= set;
+                }
                 render.ReleaseBuffer(got, 0)?;
                 given += u64::from(got);
                 if !started && got > 0 {
@@ -90,7 +122,7 @@ pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<us
 
 /// En las pruebas no suena nada: se guarda en un archivo, a la velocidad a la que sonaría
 #[cfg(any(not(windows), feature = "pretend"))]
-pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<usize>, mut heard: impl FnMut(u64)) -> Result<(), String> {
+pub fn play(on: impl Fn() -> bool, gain: impl Fn() -> f32, mut fill: impl FnMut(&mut [f32]) -> Option<usize>, mut heard: impl FnMut(u64)) -> Result<(), String> {
     use std::io::Write;
     use std::time::Duration;
     use std::{env, fs, thread};
@@ -102,7 +134,7 @@ pub fn play(on: impl Fn() -> bool, mut fill: impl FnMut(&mut [f32]) -> Option<us
     let (mut room, mut given) = (vec![0f32; RATE / 50], 0);
     while on() {
         let Some(got) = fill(&mut room) else { break };
-        let bytes: Vec<u8> = room[..got].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let bytes: Vec<u8> = room[..got].iter().flat_map(|s| (s * gain()).to_le_bytes()).collect();
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         given += got as u64;
         thread::sleep(Duration::from_millis(20));

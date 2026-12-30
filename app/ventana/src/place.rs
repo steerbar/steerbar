@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::WebviewWindow;
 
+use crate::canvas::reach;
 use crate::WIDTH;
 use crate::desktop::{Area, Desktop};
 use crate::frames::Clock;
@@ -74,6 +75,8 @@ struct Inner {
 
 pub struct Place {
     pub desktop: Desktop,
+    /// La ventana del lienzo, mientras la haya. Cumple lo mismo que la tarjeta.
+    beside: Mutex<Option<Arc<Desktop>>>,
     /// Al cambiar la ventana, su hilo tiene que contestar: ese hilo no puede esperar a este cerrojo
     inner: Mutex<Inner>,
     /// Claude está usando la pantalla
@@ -106,7 +109,7 @@ impl Place {
         let fixed = load::<bool>(FIXED).unwrap_or(false);
         // With a different width it wouldn't go back to the exact spot next to the edge
         let width = load::<Value>(PREFS).and_then(|p| p["width"].as_f64()).unwrap_or(330.0).clamp(294.0, 400.0) as u32;
-        let place = Self { desktop: Desktop::new(window)?, inner: Mutex::default(), aside: false.into(), captured: captured.into(), snipping: false.into(), covering: Mutex::default(), gesture: gesture.into(), updates: updates.into(), fixed: fixed.into(), reduced: false.into(), width: width.into(), follower: OnceLock::new(), tell: Box::new(tell), behind: Box::new(behind) };
+        let place = Self { desktop: Desktop::new(window)?, beside: Mutex::default(), inner: Mutex::default(), aside: false.into(), captured: captured.into(), snipping: false.into(), covering: Mutex::default(), gesture: gesture.into(), updates: updates.into(), fixed: fixed.into(), reduced: false.into(), width: width.into(), follower: OnceLock::new(), tell: Box::new(tell), behind: Box::new(behind) };
         place.desktop.capture(captured);
         (place.behind)(captured);
         place.restore(window)?;
@@ -129,16 +132,50 @@ impl Place {
         }
     }
 
+    pub fn beside(&self) -> Option<Arc<Desktop>> {
+        self.beside.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Ya hay lienzo o, sin nada, se ha ido
+    pub fn set_beside(&self, other: Option<Arc<Desktop>>) {
+        if let Some(other) = &other {
+            other.let_through(self.aside.load(Ordering::SeqCst));
+        }
+        *self.beside.lock().unwrap_or_else(|e| e.into_inner()) = other;
+        self.uncover();
+    }
+
+    /// Lo que ocupa la tarjeta con todo lo que se le ve alrededor, su pantalla y su escala. Escondida no ocupa
+    /// nada: es la esquina de arriba a la derecha.
+    pub fn card(&self) -> Option<(Area, Area, f64)> {
+        let (frame, scale) = (self.desktop.frame()?, self.desktop.scale());
+        let shape = if self.desktop.visible() { self.lock().shape.clone() } else { Vec::new() };
+        let Some(seen) = around(&shape) else {
+            let screen = self.desktop.screen(None)?;
+            return Some((Area { left: screen.right, bottom: screen.top, ..screen }, screen, scale));
+        };
+        let card = Area { left: frame.left + seen.left * scale, top: frame.top + seen.top * scale, right: frame.left + seen.right * scale, bottom: frame.top + seen.bottom * scale };
+        let screen = self.desktop.screen(Some(((card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0)))?;
+        Some((card, screen, scale))
+    }
+
     /// Para escribir en ella. Apartada no lo coge: lo que se teclee puede ser del agente.
     pub fn focus(&self) {
         if !self.aside.load(Ordering::SeqCst) {
-            self.desktop.focus();
+            self.desktop.focus(self.beside().as_deref());
+        }
+    }
+
+    /// Para escribir en el lienzo
+    pub fn focus_beside(&self) {
+        if !self.aside.load(Ordering::SeqCst) && let Some(beside) = self.beside() {
+            beside.focus(Some(&self.desktop));
         }
     }
 
     pub fn dictate(&self) {
         if !self.aside.load(Ordering::SeqCst) {
-            self.desktop.dictate();
+            self.desktop.dictate(self.beside().as_deref());
         }
     }
 
@@ -149,6 +186,12 @@ impl Place {
             self.pass(&mut self.lock(), true);
             self.desktop.let_go();
         }
+        if let Some(beside) = self.beside() {
+            beside.let_through(aside);
+            if aside {
+                beside.let_go();
+            }
+        }
         self.uncover();
     }
 
@@ -158,21 +201,29 @@ impl Place {
         if self.desktop.visible() || self.snipping.load(Ordering::SeqCst) { self.desktop.handle() } else { 0 }
     }
 
-    /// Hace algo con la tarjeta escondida. Lo que un plugin pinte detrás es de otro programa, y sigue en la
-    /// pantalla: ese deja de salir en las capturas.
+    /// Hace algo con la tarjeta y el lienzo escondidos. Lo que un plugin pinte detrás es de otro programa, y sigue
+    /// en la pantalla: ese deja de salir en las capturas.
     pub fn unseen<T>(&self, act: impl FnOnce() -> T) -> T {
-        if !self.desktop.visible() {
-            return act();
-        }
+        let (card, beside) = (self.desktop.visible(), self.beside().filter(|beside| beside.visible()));
         let snipping = |yes| {
             self.snipping.store(yes, Ordering::SeqCst);
             self.uncover();
         };
-        snipping(true);
-        self.desktop.hide();
+        if card {
+            snipping(true);
+            self.desktop.hide();
+        }
+        if let Some(beside) = &beside {
+            beside.hide();
+        }
         let done = act();
-        self.desktop.show();
-        snipping(false);
+        if let Some(beside) = &beside {
+            beside.show();
+        }
+        if card {
+            self.desktop.show();
+            snipping(false);
+        }
         done
     }
 
@@ -183,6 +234,9 @@ impl Place {
         let yes = self.is_captured() && !self.aside.load(Ordering::SeqCst) && !self.snipping.load(Ordering::SeqCst);
         let before = self.desktop.is_captured();
         self.desktop.capture(yes);
+        if let Some(beside) = self.beside() {
+            beside.capture(yes);
+        }
         if yes != before {
             (self.behind)(yes);
         }
@@ -427,6 +481,12 @@ impl Place {
                     desktop.put(place);
                     (self.tell)("landed", self.whereabouts());
                 }
+                if let Some(beside) = self.beside().filter(|beside| beside.visible() && !beside.button_down())
+                    && let (Some(frame), Some(screen)) = (beside.frame(), beside.screen(None))
+                {
+                    let back = reach(frame, screen, beside.scale());
+                    if back != frame { beside.put(back); }
+                }
             }
             let mut inner = self.lock();
             let far = distance(&inner.shape, (cursor.0 - frame.left) / scale, (cursor.1 - frame.top) / scale);
@@ -439,6 +499,7 @@ impl Place {
             let now = desktop.foreground();
             if now != foreground {
                 foreground = now;
+                if let Some(beside) = self.beside() { beside.raise(); }
                 desktop.raise();
                 (self.tell)("front", desktop.program(now).map_or("", |name| app_of(&name)).into());
             }
@@ -535,6 +596,12 @@ fn distance(shape: &[[f64; 4]], x: f64, y: f64) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// Lo que ocupan todas esas zonas juntas, en píxeles de la página
+fn around(shape: &[[f64; 4]]) -> Option<Area> {
+    shape.iter().filter(|[_, _, width, height]| *width > 0.0 && *height > 0.0).map(|[left, top, width, height]| Area { left: *left, top: *top, right: left + width, bottom: top + height })
+        .reduce(|a, b| Area { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) })
+}
+
 /// Cuál de las aplicaciones que sigue Steerbar es ese programa
 fn app_of(program: &str) -> &'static str {
     match &*program.to_ascii_lowercase() {
@@ -570,6 +637,8 @@ mod tests {
         assert_eq!(distance(&shape, 300.0, 50.0), 16.0);
         assert_eq!(distance(&shape, 26.0, 270.0), 4.0);
         assert_eq!(distance(&[], 1.0, 1.0), f64::INFINITY);
+        assert_eq!(around(&shape), Some(Area { left: 26.0, top: 26.0, right: 356.0, bottom: 266.0 }));
+        assert_eq!(around(&[[5.0, 5.0, 0.0, 9.0]]), None);
     }
 
     #[test]

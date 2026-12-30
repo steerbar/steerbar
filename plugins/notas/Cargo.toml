@@ -1,0 +1,14 @@
+[package]
+name = "steerbar-notas"
+description = "Plugin de Steerbar: notas que son archivos de texto"
+version = "1.0.0"
+edition = "2024"
+
+[[bin]]
+name = "notas"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+serde_json = { version = "1", features = ["preserve_order"] }
+steerbar-kit = { path = "../kit/rust" }

@@ -21,8 +21,9 @@ It comes with just the essentials. Other agents, themes and more are added with 
 
 - **Always in view.** What the agent is doing now and how long it has taken, the plan with its steps, the conversation’s title and your 5-hour usage, or the weekly one if that’s the one about to run out. When Claude Code or Codex works with subagents, a box above the plan says how many there are and how long they’ve been going, with a dot for each one: filled if it has finished, empty if it’s still working and red if it has failed. Click it to open **Subagents**.
 - **Messages in progress and screenshots.** They make the card bigger for a while. Keep the mouse over it to read them before it shrinks back. The **Screenshots** button brings the pictures back, even after you close Steerbar and open it again.
+- **A bigger look at a screenshot.** Click it and it opens next to the card, in a window of its own, without taking your focus. Zoom in with the mouse wheel or a double-click, and go to the others with the arrows on the sides. Move the window by its top bar and stretch it by its edges.
 - **When it finishes**, the result opens in a panel, along with the last things the agent did, and stays there until you close it. You can copy it, or open the conversation in its app or its terminal. If it’s long, keep reading with the mouse wheel or click **View full reply**. To reply, use the text box; if the card is collapsed or the result is from another conversation, click the result’s title first. If several finish, the top of the panel says how many more there are: click that to go to the next one. Errors appear the same way, in red. If you have a draft or a pending permission request, the result waits.
-- **Read aloud.** With **Settings › Voice › Read aloud** turned on, you hear what the agent says as it works and, when it finishes, its reply, without any code they have inside. The first time, you need to download the voice: about 160 MB, from Hugging Face. It speaks 13 languages, and if a text is in a different one from the voice you chose, a voice in that language reads it. You only hear the conversation you see on the card and, while it talks, the face moves its mouth. To silence it, use the button that appears on the bar: it says nothing more until the reply. Closing the reply stops it too, and its speaker lets you hear it again.
+- **Read aloud.** With **Settings › Voice › Read aloud** turned on, you hear what the agent says as it works and, when it finishes, its reply, without any code they have inside. The first time, you need to download the voice: about 160 MB, from Hugging Face. It speaks 13 languages, and if a text is in a different one from the voice you chose, a voice in that language reads it. You only hear the conversation you see on the card and, while it talks, the face moves its mouth. To silence it, use the button that appears on the bar: it says nothing more until the reply. Closing the reply stops it too, and its speaker lets you hear it again. Rest the mouse on either of those two buttons for a moment and the volume appears.
 - **The icons on the bar.** These are the agents: Claude, ChatGPT and the ones your plugins add. Click one to see its conversations; click it again to open the list. Double-clicking tries to bring its app to the front, or the terminal it’s in. Each one has its own color, which you can see before you open it.
 - **Tabs.** These are the open conversations, plus any you open from the list, even if they’ve already closed. The ones you open, and new ones you haven’t started yet, stay until you close them or close Steerbar. Double-click a tab to open its conversation in its app or its terminal; with ChatGPT and Codex, it only brings up the app. Until you choose one, the card goes to whichever is working. If another one needs you, the card switches to it; if you go back to yours, it leaves the other for later. Each tab keeps what you were writing, and the one for regular ChatGPT chats has a lightning bolt. Tabs have the same names as in Claude and, until a conversation has a name, they show your first message. If the name doesn’t fit, the tab keeps the words that say the most: the full one is on the card and appears when you hover. The ones a program starts with `claude -p` don’t have a tab unless you open it: they’re in the list, and they appear if they ask you for something.
 - **Marks.** They tell you what’s happening where you aren’t looking: coral means it’s working, yellow means it’s waiting for you and green means it has finished and you haven’t seen it yet. The face and its colored dot say the same at a glance.
@@ -53,7 +54,7 @@ Everything you can change is in one place. Open it with the sliders button on th
 - **Agents.** Turn on the ones you want to follow. When you turn one off, Steerbar stops reading its conversations, removes what it added to it and hides its icon. Click its name to see what you can do with it from here, because it isn’t the same for all of them: see what it’s doing, send it messages, start conversations, answer its permission requests and see its plan. What’s optional has a switch.
 - **Plugins.** Add, turn on, turn off and remove them.
 - **Look.** The theme, the short titles on the tabs and the size.
-- **Voice.** Dictation and reading aloud, each with its own switch. Turning one off hides its button, and frees the dictation key. Click its name to see its options: for dictation, the language, which right-clicking the microphone also opens; for reading, which voice it is, whether it reads what the agent says along the way (**Read while it works**), whether it reads the reply (**Read when finished**) and whether it has the **Core effect**, which makes it sound like a machine that’s almost singing.
+- **Voice.** Dictation and reading aloud, each with its own switch. Turning one off hides its button, and frees the dictation key. Click its name to see its options: for dictation, the language, which right-clicking the microphone also opens; for reading, which voice it is, how loud, whether it reads what the agent says along the way (**Read while it works**), whether it reads the reply (**Read when finished**) and whether it has the **Core effect**, which makes it sound like a machine that’s almost singing. The effect is off by default.
 - **General.** The language, your screenshots, moving it with Shift + right-click, updates and the first steps.
 
 ### Arrange it your way
@@ -78,18 +79,32 @@ Everything you can change is in one place. Open it with the sliders button on th
 - **A plugin can’t approve permission requests or send messages** to Claude or ChatGPT. If it brings an agent, you can write to that agent and answer it from the card, if it allows that. If it listens to the others, that’s made clear before you turn it on.
 - **Themes** are chosen under **Settings › Look**. They only change colors, fonts, sizes and backgrounds: they don’t run anything.
 
-Steerbar makes four. **Add** downloads them from GitHub, and Steerbar only accepts them if they’re exactly the ones it was released with. They’re also in [Steerbar-plugins.zip](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-plugins.zip), in case you’d rather copy them yourself.
+In **Settings › Plugins**, click **Check for updates**. If a new version appears, open the plugin and click **Update**. The plugin keeps its saved data. If it runs a program, review it and turn it back on. Steerbar only offers this option for unmodified official versions.
+
+**Add plugin** checks the signed catalog on GitHub. Steerbar verifies each download and saves the last valid catalog. Compatible plugins can ship between app releases. The [ZIP from the latest Steerbar release](https://github.com/steerbar/steerbar/releases/latest/download/Steerbar-plugins.zip) is still available for manual installation and may contain older versions.
 
 | Plugin | What it does |
 | --- | --- |
-| **Hermes** | Shows the Hermes conversations on this computer in real time, across all its profiles. View only |
-| **Pi** | The same for Pi. View only |
-| **Mati’s themes** | Warm paper for Claude, graphite for ChatGPT and black with a spectrum for Hermes |
+| **Hermes** | Follows all profiles. In local chats you can send messages, start conversations, answer questions and review permissions |
+| **Notes** | Notes with lists, checklists, links and screenshots. Each one is a file of yours |
 | **HyperGlass Live** | Turns the card into glass: it refracts whatever is behind it in real time. It’s the glass from [RustyFiles](https://github.com/gelenmedya/rustyfiles) |
 
 To get the glass, turn on **HyperGlass Live** and choose **Smoke** or **Ice** under **Settings › Look**. Smoke is dark, and gets darker if there’s something light behind it; Ice is light. Permission requests and questions always show on their own color, so they’re easy to read. The plugin looks at your screen to refract it, but it doesn’t save or send anything, and it stops looking when you hide the card, change themes or turn it off. It shows up in your screenshots whenever the card does. That takes Windows 11 24H2 or later: on anything older, there’s no glass while **General › Include Steerbar in my screenshots** is on, because it would reflect itself.
 
+With **Hermes** running, choose a tab and press **Enter** to send. If Hermes is working, your message guides the current turn. To queue a separate turn, type `/queue` followed by your message. **＋ › New Hermes conversation** starts in your main profile, in your home folder. Use the buttons, type or dictate a reply. If Hermes doesn't confirm delivery, check the chat before sending again.
+
 Want to make one? The [guide](plugins/README.md) starts with a complete agent in 40 lines, and the one for [themes](plugins/THEMES.md), with two files.
+
+### Notes
+
+Turn on the **Notes** plugin and its icon appears on the bar. Click it to see your notes, open one or start another. You write them in a window next to the card, the same one that gives you a bigger look at screenshots, and they save themselves.
+
+- **Writing.** The first line is the title. At the bottom are the buttons for headings, lists, checklists, bold and the rest. If you’d rather keep your hands on the keyboard, start the line with `#`, `-`, `1.` or `[]` and a space.
+- **Links.** Paste an address and it just works. Paste it over some selected words and they become the link. Click a link to open or change it, or hold Ctrl to open it right away.
+- **Images and screenshots.** Paste them, drop them in, or capture part of the screen from the note itself. And when you’re taking a bigger look at an agent’s screenshot, the page icon at the top sends it to the note you choose.
+- **Each note is a text file** (`.md`) named after its title, in the **Steerbar notes** folder inside your Documents. Its images go next to it, in `images`. You can open them with other programs, and what you change there shows up here. If a note changes in both places at once, both versions are kept.
+- **In another folder.** Write its path in a file called `carpeta.txt`, inside `.steerbar\plugins-datos\notas`.
+- **When you delete one**, it goes to the Recycle Bin, and its images stay in the folder. If you remove the plugin, your notes stay where they were.
 
 ## With ChatGPT
 
@@ -128,7 +143,7 @@ Want to make one? The [guide](plugins/README.md) starts with a complete agent in
 - The card and the menu next to the clock are in Spanish and English. Changing Steerbar’s language leaves messages, commands and names just as they arrive; a plugin is described in your language only if its author has translated it. The Claude and ChatGPT windows have been tested in Spanish and English.
 - In Claude, it doesn’t see Cowork. For projects and the cloud, only what’s open in its window.
 - In regular ChatGPT chats it doesn’t see images, and the tokens are an estimate.
-- You can’t write to Hermes or Pi from here yet.
+- Version 1.1 of the Hermes plugin needs the profile's local service and the Python runtime installed by Hermes. You can still read chats when the service is offline. Handle permanent permissions, batch operations and prompts that don't fit on the card in Hermes.
 - The plan appears when the agent makes one. If there isn’t one, you see the latest actions instead.
 - The voice that reads to you doesn’t speak Chinese or Japanese, and may say a name, an acronym or a stray word in another language in an odd way.
 - Some games with anti-cheat (Vanguard, EasyAntiCheat…) may be suspicious of any window placed on top. With those, close Steerbar before you play.
@@ -146,7 +161,9 @@ In Windows, go to **Settings › Apps › Installed apps**, find **Steerbar** an
 
 Dictation uses [TinyASR](https://github.com/dkaraush/tinyasr), by Telegram (GPL 3.0 license), with Silero VAD (MIT). The large model is Parakeet TDT 0.6B v3, by NVIDIA (CC BY 4.0), and runs on the sherpa-onnx engine (Apache 2.0) with ONNX Runtime (MIT).
 
-The voice that reads to you is [Pokka Mini](https://github.com/bgub/pokka), by Ben Gubler (Apache 2.0). Its voices come from recordings by CSTR VCTK, Google FLEURS-R, SIWIS, Thorsten-Voice, IISc SYSPIN and Czech Speech Combined (CC BY 4.0), OpenTTS Ukrainian (Apache 2.0) and Kyutai, Voice-Zero and Mana-TTS (CC0). It tells which language a text is in from sentences by [Tatoeba](https://tatoeba.org) contributors (CC BY 2.0). The short titles come from [Aparté Titler](https://huggingface.co/apartejs/aparte-titler), by Paul Richez (MIT).
+The voice that reads to you is [Pokka Mini](https://github.com/bgub/pokka), by Ben Gubler (Apache 2.0), and includes Mimi, by Kyutai (CC BY 4.0). Its voices come from recordings by CSTR VCTK, Google FLEURS-R, SIWIS, Thorsten-Voice, IISc SYSPIN and Czech Speech Combined (CC BY 4.0), OpenTTS Ukrainian (Apache 2.0) and Kyutai, Voice-Zero and Mana-TTS (CC0). It tells which language a text is in from sentences by [Tatoeba](https://tatoeba.org) contributors (CC BY 2.0). The short titles come from [Aparté Titler](https://huggingface.co/apartejs/aparte-titler), by Paul Richez (MIT).
+
+The full list, with every license, is in [the app’s notices](https://github.com/steerbar/steerbar/blob/main/app/THIRD-PARTY-NOTICES.txt) and [the plugins’ notices](https://github.com/steerbar/steerbar/blob/main/plugins/THIRD-PARTY-NOTICES.txt).
 
 Claude belongs to Anthropic, and ChatGPT and Codex belong to OpenAI. Steerbar doesn’t belong to either company and isn’t affiliated with them.
 

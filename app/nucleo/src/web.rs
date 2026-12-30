@@ -3,7 +3,9 @@
 //! - la del plugin se guarda en el disco, porque Claude Code tiene que leerla, y solo sirve
 //!   para publicar y para esperar respuestas;
 //! - la de la interfaz vive en memoria. Es la única que puede aprobar permisos, así un
-//!   programa que lance el propio agente no puede aprobarse nada a sí mismo.
+//!   programa que lance el propio agente no puede aprobarse nada a sí mismo;
+//! - la del lienzo también vive en memoria. Solo sirve para mirar capturas y escribir en las páginas de los
+//!   plugins.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -19,6 +21,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use bytes::Bytes;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
@@ -26,6 +30,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::addons::{self, Addons};
+use crate::canvas::{Canvas, Show};
 use crate::hub::{Hub, TextPart};
 use crate::link::{self, dir};
 use crate::reader::{self, Reader};
@@ -38,6 +43,7 @@ pub struct App {
     pub addons: Arc<Addons>,
     pub voice: Arc<Voice>,
     pub reader: Arc<Reader>,
+    pub canvas: Canvas,
     pub port: u16,
     pub plugin_token: String,
     pub ui_token: String,
@@ -70,13 +76,33 @@ impl App {
     }
 
     /// Le pide algo a la ventana, si la hay. Al contestar a `preferences` dice en qué idioma está la tarjeta,
-    /// y eso lo tienen que saber los plugins.
+    /// y eso lo tienen que saber los plugins y el lienzo.
     pub fn order(&self, order: Value) -> Option<Result<Value, String>> {
         let done = self.shell.as_ref()?(order);
-        if let Some(language) = done.as_ref().ok().and_then(|reply| reply["language"].as_str()) {
-            self.addons.set_language(language);
+        if let Some(language) = done.as_ref().ok().and_then(|reply| reply["language"].as_str())
+            && self.addons.set_language(language)
+        {
+            self.hub.teller()(json!({ "type": "language", "language": language }));
         }
         Some(done)
+    }
+
+    /// Enseña algo en el lienzo, y abre su ventana si no lo está. Sin ventanas, dice en qué dirección verlo.
+    fn show(&self, show: Show) -> Result<Value, String> {
+        self.canvas.open(show)?;
+        self.hub.teller()(self.canvas.news());
+        let url = format!("http://127.0.0.1:{}/lienzo.html#{}", self.port, self.canvas.token);
+        let done = self.order(json!({ "action": "canvas", "do": "open", "url": url }));
+        // Si no se ha podido abrir, no enseña nada: contarlo como abierto dejaría esperando a las versiones nuevas
+        if matches!(done, Some(Err(_))) {
+            self.shown(None);
+        }
+        done.unwrap_or_else(|| Ok(json!({ "url": url })))
+    }
+
+    fn shown(&self, show: Option<Show>) {
+        self.canvas.moved(show);
+        self.hub.teller()(self.canvas.news());
     }
 }
 
@@ -115,10 +141,25 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/image/{id}", get(ui_image))
         .route("/addons", post(ui_addons))
         .route("/addon/{id}/{*file}", get(ui_addon_image))
+        .route("/canvas", post(ui_canvas))
         .layer(middleware::from_fn_with_state(app.clone(), only_ui));
+    let canvas = Router::new()
+        .route("/events", get(canvas_events))
+        .route("/moved", post(canvas_moved))
+        .route("/shell", post(canvas_shell))
+        .route("/link", post(canvas_link))
+        .route("/cut", post(canvas_cut))
+        .route("/page", post(canvas_page))
+        .route("/picture", post(canvas_picture))
+        .route("/attach", post(canvas_attach))
+        .route("/image/{id}", get(ui_image))
+        .route("/addon/{id}/{*file}", get(ui_addon_image))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn_with_state(app.clone(), only_canvas));
     Router::new()
         .nest("/plugin", plugin)
         .nest("/ui", ui)
+        .nest("/canvas", canvas)
         .route("/hola", post(hello).layer(DefaultBodyLimit::max(1024)))
         .route("/", get(home))
         .route("/{file}", get(|Path(file): Path<String>| async move { page(&file).await }))
@@ -159,6 +200,10 @@ async fn only_followed(State(app): Shared, request: Request, next: Next) -> Resp
 
 async fn only_ui(State(app): Shared, request: Request, next: Next) -> Response {
     guard(&app.ui_token, request, next).await
+}
+
+async fn only_canvas(State(app): Shared, request: Request, next: Next) -> Response {
+    guard(&app.canvas.token, request, next).await
 }
 
 async fn guard(token: &str, request: Request, next: Next) -> Response {
@@ -364,22 +409,27 @@ async fn plugin_bye(State(app): Shared, ConnectInfo(from): Caller, Json(of): Jso
 
 /* ---------- Interfaz ---------- */
 
-/// Una línea JSON por novedad. La primera trae la foto completa.
 async fn ui_events(State(app): Shared) -> Response {
     note("La interfaz se ha conectado");
-    let (hello, news) = app.hub.watch();
-    let first = with_shell(&app, hello);
-    let lines = stream::unfold((Some(first), news, app), |(first, mut news, app)| async move {
+    follow(app, with_shell, |_| true)
+}
+
+/// Una línea JSON por novedad de las que le tocan. La primera trae la foto completa.
+fn follow(app: Arc<App>, hello: fn(&App, Value) -> String, wanted: fn(&str) -> bool) -> Response {
+    let (all, news) = app.hub.watch();
+    let first = hello(&app, all);
+    let lines = stream::unfold((Some(first), news, app), move |(first, mut news, app)| async move {
         let line = match first {
-            Some(hello) => hello,
+            Some(first) => first,
             None => loop {
                 match tokio::time::timeout(std::time::Duration::from_secs(15), news.recv()).await {
-                    Ok(Ok(line)) => break line.to_string(),
+                    Ok(Ok(line)) if wanted(&line) => break line.to_string(),
+                    Ok(Ok(_)) => {}
                     // Si la interfaz se ha quedado atrás se le manda otra foto completa
                     Ok(Err(RecvError::Lagged(_))) => {
-                        let (hello, fresh) = app.hub.watch();
+                        let (all, fresh) = app.hub.watch();
                         news = fresh;
-                        break with_shell(&app, hello);
+                        break hello(&app, all);
                     }
                     Ok(Err(RecvError::Closed)) => return None,
                     Err(_) => break r#"{"type":"ping"}"#.to_owned(),
@@ -398,6 +448,8 @@ fn with_shell(app: &App, mut hello: Value) -> String {
     hello["chatgpt"] = chatgpt::settings();
     hello["version"] = env!("CARGO_PKG_VERSION").into();
     hello["addons"] = app.addons.state();
+    hello["pages"] = app.addons.pages();
+    hello["canvas"] = app.canvas.news();
     hello["voice"] = app.voice.state();
     hello["reader"] = app.reader.state();
     hello["tabs"] = tabs();
@@ -468,6 +520,11 @@ async fn ui_shell(State(app): Shared, Json(mut order): Json<Value>) -> Response 
         let hwnd = app.order(json!({ "action": "backdrop" })).and_then(Result::ok)
             .and_then(|v| v.as_i64()).unwrap_or_default() as isize;
         return Json(app.addons.backdrop(&frame, hwnd)).into_response();
+    }
+    // Estas dos las prepara el núcleo: una lleva una clave en su dirección (`/ui/canvas`), y la otra solo puede ser una
+    // web (`/canvas/link`)
+    if order["action"] == "canvas" || order["action"] == "link" {
+        return StatusCode::BAD_REQUEST.into_response();
     }
     // La interfaz dice qué sesión; en qué ventana está lo averigua el núcleo
     if order["action"] == "agent" && order["provider"] == "claude" {
@@ -586,6 +643,146 @@ async fn ui_image(State(app): Shared, Path(id): Path<String>) -> Response {
     }
 }
 
+async fn ui_canvas(State(app): Shared, Json(show): Json<Show>) -> Response {
+    later(move || app.show(show)).await
+}
+
+/// Algo que puede tardar: abrir una ventana, o que conteste un plugin
+async fn later(work: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Response {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => outcome(done),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/* ---------- El lienzo ---------- */
+
+/// De todo lo que pasa, solo le llega lo suyo: ni conversaciones ni permisos
+async fn canvas_events(State(app): Shared) -> Response {
+    follow(app, for_canvas, is_for_canvas)
+}
+
+fn for_canvas(app: &App, _: Value) -> String {
+    json!({ "type": "hello", "canvas": app.canvas.news(), "addons": app.addons.state(), "pages": app.addons.pages(), "language": app.addons.language(), "shell": app.shell.is_some() }).to_string()
+}
+
+fn is_for_canvas(line: &str) -> bool {
+    // El tipo va siempre lo primero
+    let kind = line.strip_prefix(r#"{"type":""#).and_then(|rest| rest.split('"').next());
+    kind.is_some_and(|kind| ["canvas", "addons", "pages", "language"].contains(&kind))
+}
+
+#[derive(Deserialize)]
+struct Moved {
+    show: Show,
+}
+
+/// Ha pasado él solo a otra página, o la nueva ya tiene nombre
+async fn canvas_moved(State(app): Shared, Json(to): Json<Moved>) -> Json<Value> {
+    app.shown(Some(to.show));
+    Json(json!({}))
+}
+
+/// Lo que el lienzo le puede pedir a su ventana, y a ninguna otra: enseñarse, moverse, coger el foco y cerrarse
+async fn canvas_shell(State(app): Shared, Json(mut order): Json<Value>) -> Response {
+    let what = order["do"].as_str().unwrap_or_default().to_owned();
+    if !["show", "hold", "focus", "blur", "close"].contains(&&*what) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if what == "close" {
+        app.shown(None);
+    }
+    order["action"] = "canvas".into();
+    match tokio::task::spawn_blocking(move || app.order(order)).await {
+        Ok(done) => done.map_or_else(|| StatusCode::NOT_FOUND.into_response(), outcome),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Link {
+    url: String,
+}
+
+/// Se abre en el navegador de la persona. Solo webs: Windows abriría igual un programa o un archivo.
+async fn canvas_link(State(app): Shared, Json(link): Json<Link>) -> Response {
+    if !is_web(&link.url) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    app.order(json!({ "action": "link", "url": link.url })).map_or_else(|| StatusCode::NOT_FOUND.into_response(), outcome)
+}
+
+fn is_web(url: &str) -> bool {
+    let rest = ["https://", "http://"].iter().find_map(|start| url.get(..start.len()).filter(|own| own.eq_ignore_ascii_case(start)).map(|own| &url[own.len()..]));
+    rest.is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric() || c == '[')) && url.len() <= 4096 && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+}
+
+/// Deja elegir un trozo de la pantalla y se lo da tal cual. Contesta cuando la persona ha terminado.
+async fn canvas_cut(State(app): Shared) -> Response {
+    let cut = move || Some((app.order(json!({ "action": "canvas", "do": "cut" }))?, app.canvas.take_cut()));
+    match tokio::task::spawn_blocking(cut).await {
+        Ok(Some((Ok(_), Some(picture)))) => ([(header::CONTENT_TYPE, "image/bmp")], picture).into_response(),
+        // Ha preferido no recortar nada
+        Ok(Some((Ok(_), None))) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Some((Err(why), _))) => outcome(Err(why)),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PageOf {
+    plugin: String,
+    #[serde(flatten)]
+    order: addons::PageOrder,
+}
+
+async fn canvas_page(State(app): Shared, Json(of): Json<PageOf>) -> Response {
+    if !of.order.fits() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    later(move || app.addons.page(&of.plugin, &of.order)).await
+}
+
+#[derive(Deserialize)]
+struct PictureOf {
+    plugin: String,
+    page: String,
+    src: String,
+}
+
+/// Una imagen de las que nombra una página. La guarda el plugin, y es él quien la da.
+async fn canvas_picture(State(app): Shared, Json(of): Json<PictureOf>) -> Response {
+    let order = addons::PageOrder::Picture { page: of.page, src: of.src };
+    if !order.fits() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match tokio::task::spawn_blocking(move || app.addons.page(&of.plugin, &order)).await {
+        Ok(Ok(found)) => {
+            let mime = found["mime"].as_str().unwrap_or_default().to_owned();
+            let bytes = BASE64_STANDARD.decode(found["data"].as_str().unwrap_or_default()).unwrap_or_default();
+            if bytes.is_empty() || !pictures::is_picture(&mime) { StatusCode::NOT_FOUND.into_response() } else { ([(header::CONTENT_TYPE, mime)], bytes).into_response() }
+        }
+        Ok(Err(why)) => outcome(Err(why)),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AttachTo {
+    plugin: String,
+    page: String,
+}
+
+async fn canvas_attach(State(app): Shared, Query(to): Query<AttachTo>, headers: HeaderMap, bytes: Bytes) -> Response {
+    let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    let order = addons::PageOrder::Attach { page: to.page, mime, data: BASE64_STANDARD.encode(&bytes) };
+    if !order.fits() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    later(move || app.addons.page(&to.plugin, &order)).await
+}
+
 /* ---------- Página ---------- */
 
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -610,6 +807,8 @@ macro_rules! files {
 
 files! {
     "index.html" => "text/html; charset=utf-8",
+    "lienzo.html" => "text/html; charset=utf-8",
+    "lienzo.css" => "text/css; charset=utf-8",
     "tarjeta.css" => "text/css; charset=utf-8",
     "app.css" => "text/css; charset=utf-8",
     "apariencias.css" => "text/css; charset=utf-8",
@@ -646,7 +845,13 @@ files! {
     "partida.js" => "text/javascript; charset=utf-8",
     "voz.js" => "text/javascript; charset=utf-8",
     "lectura.js" => "text/javascript; charset=utf-8",
-    "plugins.js" => "text/javascript; charset=utf-8"
+    "plugins.js" => "text/javascript; charset=utf-8",
+    "paginas.js" => "text/javascript; charset=utf-8",
+    "lienzo.js" => "text/javascript; charset=utf-8",
+    "visor.js" => "text/javascript; charset=utf-8",
+    "marcas.js" => "text/javascript; charset=utf-8",
+    "pegar.js" => "text/javascript; charset=utf-8",
+    "editor.js" => "text/javascript; charset=utf-8"
 }
 
 /// Los datos de mentira solo sirven para abrir `index.html` suelto
@@ -675,12 +880,41 @@ mod tests {
 
     /// En el programa no va lo que no esté en la lista: la tarjeta saldría a medias
     #[test]
-    fn van_todos_los_archivos_que_pide_la_pagina() {
-        let page = without_demo(include_str!("../../../interfaz/index.html"));
-        let asked: Vec<&str> = page.split(['"', '\'']).filter(|part| [".js", ".css"].iter().any(|end| part.ends_with(end))).collect();
-        assert!(asked.len() > 20);
-        for name in asked {
-            assert!(file(name).is_some(), "falta {name}");
+    fn van_todos_los_archivos_que_piden_las_paginas() {
+        for (page, some) in [(include_str!("../../../interfaz/index.html"), 20), (include_str!("../../../interfaz/lienzo.html"), 5)] {
+            let page = without_demo(page);
+            let asked: Vec<&str> = page.split(['"', '\'']).filter(|part| [".js", ".css"].iter().any(|end| part.ends_with(end))).collect();
+            assert!(asked.len() > some);
+            for name in asked {
+                assert!(file(name).is_some(), "falta {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn al_lienzo_no_le_llegan_ni_conversaciones_ni_permisos() {
+        assert!(is_for_canvas(&json!({ "type": "canvas", "turn": 1 }).to_string()) && is_for_canvas(&json!({ "type": "pages" }).to_string()));
+        for other in [json!({ "type": "request", "request": {} }), json!({ "type": "session" }), json!({ "type": "text", "add": "\"type\":\"canvas\"" }), json!({ "text": "canvas" })] {
+            assert!(!is_for_canvas(&other.to_string()), "{other}");
+        }
+    }
+
+    #[test]
+    fn si_la_ventana_no_se_abre_no_queda_nada_enseñado() {
+        let page = || serde_json::from_value(json!({ "kind": "page", "plugin": "notas", "page": "" })).unwrap();
+        let bad = app(Some(Box::new(|_| Err("No se ha podido abrir la ventana".into()))));
+        assert!(bad.show(page()).is_err() && !bad.canvas.is_open());
+        let good = app(Some(Box::new(|_| Ok(json!({})))));
+        assert!(good.show(page()).is_ok() && good.canvas.is_open());
+    }
+
+    #[test]
+    fn un_enlace_solo_abre_webs() {
+        for good in ["https://steer.bar", "HTTP://localhost:3000/a?b=c#d", "https://es.wikipedia.org/wiki/Café"] {
+            assert!(is_web(good), "{good}");
+        }
+        for bad in ["", "steer.bar", "file:///C:/a.exe", r"C:\Windows\notepad.exe", "https://", "https:///a", "https://a b", "https://a\" --otra", "javascript:alert(1)", "ms-settings:", "é"] {
+            assert!(!is_web(bad), "{bad}");
         }
     }
 
@@ -696,7 +930,7 @@ mod tests {
     fn app(shell: Option<Shell>) -> App {
         let hub: Arc<Hub> = Arc::default();
         let addons = Addons::new(hub.clone(), "no-hay".into());
-        App { hub, addons, voice: Voice::new(|_| {}), reader: Reader::new(|_| {}), port: 0, plugin_token: String::new(), ui_token: String::new(), shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() }
+        App { hub, addons, voice: Voice::new(|_| {}), reader: Reader::new(|_| {}), canvas: Canvas::new(String::new()), port: 0, plugin_token: String::new(), ui_token: String::new(), shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() }
     }
 
     /// Every route of the plugin goes through `is_theirs`

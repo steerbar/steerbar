@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "serial": 0,
+  "plugins": [
+    {
+      "id": "hyperglass-live",
+      "api": 1,
+      "name": "HyperGlass Live",
+      "version": "1.0.0",
+      "description": "Convierte la tarjeta en cristal: refracta lo que haya detrás, en directo, con el motor de RustyFiles. Para eso mira tu pantalla, pero no guarda ni envía nada.",
+      "translations": {
+        "en": {
+          "description": "Turns the card into glass. It refracts whatever is behind it in real time with the RustyFiles engine. To do that it looks at your screen, but it doesn’t save or send anything."
+        }
+      },
+      "agent": false,
+      "pages": false,
+      "print": "2-3d56b3caee32e9e446fabdb68da9cc89",
+      "previous": [],
+      "size": 1565102,
+      "sha256": "a243bbe4e6d7e3f988070f0ea6d23f93e76c30f24a587c6b58dd72ca4f70969e"
+    },
+    {
+      "id": "hermes",
+      "api": 1,
+      "name": "Hermes",
+      "version": "1.0.0",
+      "description": "Enseña en directo lo que hace Hermes en este ordenador, en todos sus perfiles. Solo lee sus conversaciones: no escribe en ellas.",
+      "translations": {
+        "en": {
+          "description": "Shows what Hermes is doing on this computer in real time, across all its profiles. It only reads its conversations: it doesn’t write in them."
+        }
+      },
+      "agent": true,
+      "pages": false,
+      "print": "2-436fd64763672f4b9b437e82fd260ef2",
+      "previous": [],
+      "size": 1565102,
+      "sha256": "a243bbe4e6d7e3f988070f0ea6d23f93e76c30f24a587c6b58dd72ca4f70969e"
+    }
+  ]
+}

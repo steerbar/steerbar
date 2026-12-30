@@ -3,6 +3,7 @@
 
 mod addons;
 mod agents;
+mod canvas;
 mod chat;
 mod chatgpt;
 mod hub;
@@ -67,7 +68,7 @@ impl Server {
         agents::load(&hub, &link::dir(), shell.is_some());
         let addons = addons::Addons::new(hub.clone(), link::dir());
         let (voice, reader) = (voice::Voice::new(hub.teller()), reader::Reader::new(hub.teller()));
-        let app = Arc::new(web::App { hub, addons, voice, reader, port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() });
+        let app = Arc::new(web::App { hub, addons, voice, reader, canvas: canvas::Canvas::new(token()?), port, plugin_token: token()?, ui_token: token()?, shell, screen: Mutex::default(), scores: Mutex::default(), owners: Mutex::default() });
         let url = format!("http://127.0.0.1:{port}/#{}", app.ui_token);
         Ok(Self { url, app, listener })
     }
@@ -75,7 +76,13 @@ impl Server {
     /// Dice si Steerbar se puede cerrar un momento sin dejar a nadie esperando una respuesta
     pub fn idle(&self) -> impl Fn() -> bool + Send + 'static {
         let app = self.app.clone();
-        move || app.hub.is_idle() && app.voice.is_idle() && app.reader.is_idle()
+        move || app.hub.is_idle() && app.voice.is_idle() && app.reader.is_idle() && !app.canvas.is_open()
+    }
+
+    /// Por donde la ventana entrega lo que se ha recortado de la pantalla para el lienzo, como un `.bmp`
+    pub fn cuts(&self) -> impl Fn(Vec<u8>) + Send + Sync + 'static {
+        let app = self.app.clone();
+        move |picture| app.canvas.keep_cut(picture)
     }
 
     /// Para contar si la tarjeta sale en las capturas de pantalla. Al volver ya va igual lo que pinte detrás un plugin.

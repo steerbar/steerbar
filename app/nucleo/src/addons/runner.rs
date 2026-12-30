@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle, Thread};
@@ -22,6 +22,7 @@ use time::OffsetDateTime;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::manifest::{self, API};
+use super::page;
 use super::process::{Pipes, Process};
 use super::session::{self, Told};
 use crate::hub::Hub;
@@ -50,6 +51,10 @@ const LOOK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
 const HUNG: u32 = 10;
 /// Lo que se espera a que un fondo salga de las capturas. Mientras tanto está parado quien va a hacer una.
 const ASIDE: Duration = Duration::from_millis(250);
+/// Lo que se espera a que conteste a algo de sus páginas. El disco de alguien puede estar dormido.
+const ANSWER: Duration = Duration::from_millis(15 * SECOND);
+/// Lo que se dice de quien no contesta
+const SILENT: &str = "Su programa ha dejado de contestar";
 
 pub struct Spec {
     pub id: String,
@@ -63,6 +68,7 @@ pub struct Spec {
     pub can: Vec<String>,
     pub listens: bool,
     pub backdrop: bool,
+    pub pages: bool,
     /// El de la tarjeta, el mismo para todos. Puede cambiar con el programa ya abierto.
     pub language: Arc<Mutex<String>>,
 }
@@ -116,6 +122,11 @@ struct Shared {
     changed: Box<dyn Fn() + Send + Sync>,
     /// Las conversaciones que ha contado este programa, no el que hubiera antes
     live: Mutex<HashMap<String, Told>>,
+    /// La última lista de páginas que ha contado
+    pages: Mutex<Option<Value>>,
+    /// Lo que se le ha pedido de ellas y aún no ha contestado, y cuántas cosas van
+    asks: Mutex<HashMap<u64, SyncSender<Map<String, Value>>>>,
+    count: AtomicU64,
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -147,7 +158,7 @@ pub struct Run {
 
 impl Run {
     pub fn start(spec: Spec, hub: Arc<Hub>, changed: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared { on: true.into(), painting: Mutex::default(), replied: Condvar::new(), line: Mutex::default(), process: Mutex::default(), health: Mutex::new(Health::Opening), changed: Box::new(changed), live: Mutex::default() });
+        let shared = Arc::new(Shared { on: true.into(), painting: Mutex::default(), replied: Condvar::new(), line: Mutex::default(), process: Mutex::default(), health: Mutex::new(Health::Opening), changed: Box::new(changed), live: Mutex::default(), pages: Mutex::default(), asks: Mutex::default(), count: AtomicU64::default() });
         if spec.agent {
             let to = shared.clone();
             let can = spec.can.clone();
@@ -194,6 +205,31 @@ impl Run {
         (painting.asked, painting.captured) = (true, None);
         let shared = self.shared.clone();
         Some(move || drop(shared.replied.wait_timeout_while(lock(&shared.painting), ASIDE, |now| now.captured != Some(yes))))
+    }
+
+    /// Su lista de páginas, tal como la ha contado
+    pub fn pages(&self) -> Option<Value> {
+        lock(&self.shared.pages).clone()
+    }
+
+    /// Le pide algo de sus páginas. Lo que devuelve espera a que conteste.
+    pub fn page(&self, order: &page::Order) -> impl FnOnce() -> Result<Value, String> + use<> {
+        let shared = self.shared.clone();
+        let ask = shared.count.fetch_add(1, Ordering::Relaxed) + 1;
+        let (send, answer) = sync_channel(1);
+        // Antes de decírselo: podría contestar ya
+        lock(&shared.asks).insert(ask, send);
+        let mut line = json!({ "type": "page", "ask": ask });
+        if let Ok(Value::Object(order)) = serde_json::to_value(order) {
+            line.as_object_mut().expect("lo es").extend(order);
+        }
+        let sent = shared.say(&line);
+        move || {
+            // Si se cae mientras, deja de haber quien conteste y no se espera más
+            let news = sent.then(|| answer.recv_timeout(ANSWER).ok()).flatten();
+            lock(&shared.asks).remove(&ask);
+            page::answer(&news.ok_or(SILENT)?)
+        }
     }
 
     /// La tarjeta ha cambiado de idioma. Sigue abierto y no se le saluda otra vez: perdería lo que estuviera
@@ -312,10 +348,11 @@ fn live(spec: &Spec, hub: &Arc<Hub>, shared: &Arc<Shared>) -> Result<String, Str
     let hung = guard.is_some_and(|guard| guard.join().unwrap_or_default());
     *lock(&shared.painting) = Painting::default();
     lock(&shared.line).take();
+    lock(&shared.asks).clear();
     let _ = writer.join();
     let last = last.join().unwrap_or_default();
     Ok(match ended {
-        _ if hung => "Su programa ha dejado de contestar".into(),
+        _ if hung => SILENT.into(),
         Err(why) => why,
         Ok(()) if !last.is_empty() => last,
         Ok(()) => "Su programa se ha cerrado sin decir por qué".into(),
@@ -484,6 +521,19 @@ fn hear(spec: &Spec, hub: &Hub, shared: &Shared, news: &Map<String, Value>) {
         let frame = painting.frame.take();
         *painting = Painting { seen: there.then(Instant::now), there, asked: false, answered: true, frame, captured: of("captured").as_bool() };
         shared.replied.notify_all();
+    }
+    if spec.pages && text("type") == "pages" {
+        let list = page::list(&spec.id, news);
+        // Repetir lo mismo no molesta a nadie
+        if lock(&shared.pages).replace(list.clone()).as_ref() != Some(&list) {
+            hub.teller()(list);
+        }
+    }
+    if spec.pages && text("type") == "page" {
+        let waiting = of("ask").as_u64().and_then(|ask| lock(&shared.asks).remove(&ask));
+        if let Some(waiting) = waiting {
+            let _ = waiting.try_send(news.clone());
+        }
     }
     if !spec.agent {
         return;
